@@ -18,7 +18,10 @@ and it runs on your machine:
    rejected ideas get struck through.
 5. **History**: a local viewer with a timeline. Step with ←/→, replay the whole discussion, or click any item to
    jump to the moment it first appeared.
-6. **macOS menu bar**: start and stop sessions and reopen past boards from ✎ in the top bar.
+6. **macOS menu bar**: start and stop sessions and reopen past boards from the Notetaker icon in the top bar.
+   Recent macOS versions may not give a menu-bar place to an app that isn't signed with a developer
+   certificate; Notetaker then shows a Dock icon with the same menu (right-click it). If Notetaker is listed
+   in System Settings → Menu Bar → Allow in the Menu Bar, turning it on brings the icon back.
 
 ```
  mic / stdin / file / browser

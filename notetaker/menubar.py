@@ -125,8 +125,61 @@ def main() -> None:
             if self.cfg["remote"].get("autostart"):
                 self.toggle_hub()
             rumps.Timer(self.tick, 2).start()
+            self._watch_visibility()
+
+        # ---------------------------------------------------------- menu-bar visibility
+        def _watch_visibility(self) -> None:
+            """macOS can refuse a menu-bar item (e.g. to an app it doesn't recognise yet, or one switched off in
+            System Settings → Menu Bar). Check once the app has settled, on the main run loop, and if the item
+            never got a place, fall back to a Dock icon carrying the same menu so Notetaker stays reachable."""
+            from Foundation import NSObject, NSTimer
+
+            app = self
+
+            class _Check(NSObject):
+                def fire_(self, _t):
+                    app._check_visible()
+
+            self._check_target = _Check.new()  # keep a reference: NSTimer does not retain Python objects for us
+            NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                8.0, self._check_target, "fire:", None, False)
+
+        def _check_visible(self) -> None:
+            try:
+                win = self._nsapp.nsstatusitem.button().window()
+                shown = win is not None and win.frame().size.height >= 1
+            except Exception:  # noqa: BLE001
+                return
+            print(f"[menubar] menu-bar item {'shown' if shown else 'refused by macOS: using the Dock icon'}",
+                  flush=True)
+            if shown:
+                return
+            import objc
+            from AppKit import NSApplication
+            nsapp = NSApplication.sharedApplication()
+            menu = self._menu._menu
+
+            def applicationDockMenu_(_self, _sender):
+                return menu
+            try:
+                objc.classAddMethods(type(self._nsapp), [objc.selector(applicationDockMenu_, signature=b"@@:@")])
+            except Exception:  # noqa: BLE001
+                pass
+            nsapp.setActivationPolicy_(0)  # a regular app: Dock icon, right-click for the menu
+            _front()
+            if rumps.alert("Notetaker is running in the Dock",
+                           "macOS didn't give Notetaker a place in the menu bar, so its menu is on the Dock icon: "
+                           "right-click (or Control-click) it.\n\nTo get the menu-bar icon, open System Settings → "
+                           "Menu Bar and turn on Notetaker under “Allow in the Menu Bar” if it is listed.",
+                           ok="Open Menu Bar Settings", cancel="OK") == 1:
+                subprocess.run(["open", "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension"])
 
         # ---------------------------------------------------------- helpers
+        def _set_title(self, t: str) -> None:
+            """Touch the status item only on a real change: every update is a round trip to the system menu bar."""
+            if self.title != t:
+                self.title = t
+
         def notetaker(self, *args: str, log: str) -> subprocess.Popen:
             fh = open(self.home / "logs" / log, "a")
             fh.write(f"\n--- {time.ctime()} notetaker {' '.join(args)}\n")
@@ -160,7 +213,7 @@ def main() -> None:
                 _front()
                 rumps.alert("Phone hub stopped", why or "See Show logs → remote.log")
             self.remote_toggle.title = "Stop phone hub" if hub_up else "Start phone hub"
-            self.title = LIVE if running else IDLE
+            self._set_title(LIVE if running else IDLE)
             self.menu["Stop session"].set_callback(self.stop if running else None)
             self.menu["Open live board"].set_callback(self.open_live if running else None)
 
@@ -303,7 +356,7 @@ def main() -> None:
         def _launch(self, source: str, name: str) -> None:
             self.live_name = name
             self.live = self.notetaker("run", source, "--name", name, "--open", log="live.log")
-            self.title = BUSY
+            self._set_title(BUSY)
             _notify("Notetaker", f"Session “{name}” started",
                     "Listening…" if source == "mic" else "Type into the board page")
 
@@ -336,7 +389,7 @@ def main() -> None:
         def stop(self, _=None) -> None:
             if self.live and self.live.poll() is None:
                 self.live.send_signal(signal.SIGINT)  # graceful: finishes the last batch
-                self.title = BUSY
+                self._set_title(BUSY)
                 _notify("Notetaker", "Stopping…", "Finishing the last notes and renders")
 
         def open_live(self, _) -> None:
