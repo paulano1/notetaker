@@ -97,15 +97,10 @@ def _tail(o: _Out, g, x, y, w, text, size, color, tail, tail_color) -> float:
     for i, ln in enumerate(lines):
         o.text(g, x, y + i * size * LH, ln, size, color, maxw=w)
     h = len(lines) * size * LH
-    if tail:
+    if tail:  # always on its own line: a position computed from estimated text width would drift
         tsize = size * 0.86
-        last_w = text_w(lines[-1], size)
-        if last_w + 0.22 + text_w(tail, tsize) <= w:
-            o.text(g, x + last_w + 0.22, y + (len(lines) - 1) * size * LH + (size - tsize) * 0.7, tail, tsize, NOTE,
-                   bold=True)
-        else:
-            o.text(g, x, y + h, tail, tsize, NOTE, bold=True)
-            h += tsize * LH
+        o.text(g, x, y + h + 0.01, tail, tsize, NOTE, bold=True)
+        h += tsize * LH
     return h
 
 
