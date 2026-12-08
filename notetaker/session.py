@@ -67,6 +67,7 @@ class Session:
         self._fallback = HeuristicAgent()
         self.status = {"agent": getattr(self.agent, "name", "agent"), "state": "idle", "error": None}
         self._lock = threading.Lock()
+        self._context: list[dict] = [u for st in self.board.history for u in st.transcript]
 
     # -------------------------------------------------------------- plumbing
     def emit(self, event: dict) -> None:
@@ -94,6 +95,10 @@ class Session:
         self.emit({"type": "status", "status": self.status})
 
     # --------------------------------------------------------------- running
+    def stop(self) -> None:
+        """Finish gracefully: process what was heard so far, then end the session."""
+        self._utts.put(_END)
+
     def feed(self, utterance: dict) -> None:
         self._utts.put(utterance)
 
@@ -164,21 +169,22 @@ class Session:
                 buf = []
 
     def process(self, batch: list[dict]) -> None:
-        """Run the agent on one batch of utterances and commit the result."""
+        """Run the agent on one batch of utterances and commit the revised board."""
         self._set_status(state="thinking", error=None)
-        outline = self.board.outline()
+        context = self._context[-12:]
         try:
-            res = self.agent.run(outline, batch)
+            res = self.agent.run(self.board.current, batch, context)
         except Exception as e:  # noqa: BLE001
             err = f"{type(e).__name__}: {e}"
             print(f"[notetaker] agent failed: {err}", file=sys.stderr)
             if not self.cfg.fallback_to_heuristic:
                 self._set_status(state="error", error=err)
                 return
-            res = self._fallback.run(outline, batch)
+            res = self._fallback.run(self.board.current, batch, context)
             self.status["error"] = err
+        self._context.extend(batch)
         with self._lock:
-            step = self.board.apply(res.ops, summary=res.summary, transcript=batch)
+            step = self.board.commit(res.board, summary=res.summary, transcript=batch)
             self.board.save(self.cfg.dir / "board.json")
         if self.obsidian:
             try:
@@ -188,7 +194,7 @@ class Session:
         from dataclasses import asdict
         self.emit({"type": "step", "step": asdict(step)})
         self._set_status(state="listening")
-        if self.cfg.render and step.ops:
+        if self.cfg.render and any(step.diff.values()):
             self._renders_q.put(step.index)
 
     def _render_loop(self) -> None:
@@ -214,7 +220,7 @@ class Session:
     def render_all(self) -> None:
         """Render every step that has no clip yet (e.g. after a session ran with --no-render)."""
         for s in self.board.history:
-            if str(s.index) not in self.renders and s.ops:
+            if str(s.index) not in self.renders and any(s.diff.values()):
                 self._renders_q.put(s.index)
         self._renders_q.put(_END)
         self._render_loop()

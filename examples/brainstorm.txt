@@ -1,14 +1,26 @@
-# Two people brainstorming. Format: "Speaker: text" (one utterance per line)
-Ana: We should build a local first whiteboard that follows our conversations
-Ben: What if it listens and draws the ideas live while we talk?
-Ana: How do we keep the history navigable so we can go back later?
-Ben: Let's go with one Manim snapshot per step of the conversation
-Ana: One risk is rendering latency on older laptops
-Ben: Maybe we could reuse the agents already installed locally like Claude Code
-Ana: I'll prototype the Obsidian CLI sink tonight
-Ben: What about two people talking over each other?
-Ana: We could give each person their own microphone channel
-Ben: We decided the notes live in Obsidian so the graph view mirrors the board
-Ana: Should we support video calls too?
-Ben: I worry about privacy if any audio leaves the machine
-Ana: Let's keep everything local, no cloud transcription
+# Two people designing a product. Format: "Speaker: text" (one utterance per line)
+Ana: Okay so the thing I want is a whiteboard that keeps up with us while we talk, so nobody has to be the scribe.
+Ben: Right, and it should be local-first. I don't want our conversations going to some cloud service.
+Ana: Agreed. So how would it actually work? Audio comes in from the mic first.
+Ben: Then we transcribe it locally, Whisper is fine for that, and every few lines we hand the transcript to an agent.
+Ana: The agent updates the board, and then we render the board and also write notes into Obsidian.
+Ben: What should render the board though? I was thinking Manim because the animations look great.
+Ana: Manim is slow though. We could also just draw it in the browser with SVG, that's instant.
+Ben: Or Excalidraw, people already know it, but then we depend on their file format.
+Ana: Let's compare them properly. Manim gives beautiful animated history but renders take a couple of seconds.
+Ben: SVG is instant and interactive but looks plain. Excalidraw looks hand drawn but the format is a moving target.
+Ana: I think we do both, SVG for the live view and Manim for the replayable clips.
+Ben: Yeah let's go with that. Excalidraw is out for now.
+Ana: Which agent do we use? I don't want to ship a model.
+Ben: Use whatever the person already has installed, Claude Code, Codex, or Ollama if they want fully offline.
+Ana: Good, that answers the shipping question. What about telling the two of us apart?
+Ben: Diarization models are flaky. Simplest is one microphone per person.
+Ana: Okay, one mic per person for v1, decided. Is there a privacy risk with the agent itself?
+Ben: If they use Claude Code, the transcript goes to the API, so we should say that clearly and offer Ollama.
+Ana: I'll write the README section on privacy then.
+Ben: And I'll build the macOS menu bar app so you can start a session from the top bar.
+Ana: Oh, and we need the history to be navigable, like scrub back to any point in the conversation.
+Ben: Every agent update becomes a step, and the viewer has a timeline. Clicking an item jumps to when it was said.
+Ana: Nice. One more question, what happens if the agent is slow and we keep talking?
+Ben: We just batch more lines into the next update, nothing gets dropped.
+Ana: Cool. Let's ship a first version this week and test it on our Friday planning call.

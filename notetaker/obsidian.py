@@ -10,13 +10,13 @@ Two modes:
 
 Layout inside the vault:
   <folder>/<session>/<session>.md      running meeting note (append-only)
-  <folder>/<session>/ideas/<Idea>.md   one note per idea, wikilinked, so
-                                       Obsidian's graph view mirrors the board
+  <folder>/<session>/<session> – board.md
+                                       the current board (rewritten each step):
+                                       tasks, tables and Mermaid flowcharts
 """
 
 from __future__ import annotations
 
-import re
 import shutil
 import subprocess
 import time
@@ -28,10 +28,6 @@ DEFAULT_TEMPLATES = {
     "create": ["obsidian", "create", "path={path}", "content={content}", "overwrite"],
     "append": ["obsidian", "append", "path={path}", "content={content}"],
 }
-
-
-def note_name(label: str) -> str:
-    return re.sub(r'[\\/:*?"<>|#^\[\]]+', " ", label).strip()[:80] or "Untitled"
 
 
 class ObsidianSink:
@@ -91,55 +87,76 @@ class ObsidianSink:
                    f"---\ntype: whiteboard-session\nstarted: {when}\nparticipants: [{people}]\n---\n"
                    f"# {self.session}\n\nLive whiteboard session started {when}.\n", append=False)
 
+    @property
+    def board_note(self) -> str:
+        return f"{self.base}/{self.session} – board.md"
+
     def record_step(self, board: Board, step: Step, notes: str) -> None:
-        if not step.ops and not notes:
+        if not any(step.diff.values()) and not notes.strip():
             return
-        added = [o for o in step.ops if o["op"] == "add_node"]
-        links = ", ".join(f"[[{note_name(o['label'])}]]" for o in added)
         clock = time.strftime("%H:%M:%S", time.localtime(step.ts))
-        parts = [f"\n## Step {step.index} · {clock}\n"]
+        parts = [f"\n## {clock} · step {step.index}\n"]
         if step.summary:
             parts.append(f"{step.summary}\n")
-        if links:
-            parts.append(f"\nNew on the board: {links}\n")
+        if step.changes:
+            parts.append("\n" + "\n".join(f"- {c}" for c in step.changes) + "\n")
         if notes.strip():
             parts.append(f"\n{notes.strip()}\n")
         if step.transcript:
             quote = "\n".join(f"> **{u.get('speaker') or '?'}:** {u['text']}" for u in step.transcript)
             parts.append(f"\n> [!quote]- Transcript\n{quote}\n")
         self.write(self.session_note, "".join(parts), append=True)
+        self.write(self.board_note, board_markdown(step.board, self.session, step.index), append=False)
 
-        touched = {o.get("id") for o in step.ops} | {o.get("src") for o in step.ops} | {o.get("dst") for o in step.ops}
-        for nid in touched:
-            if nid and nid in board.nodes:
-                self._write_idea(board, nid)
 
-    def _write_idea(self, board: Board, nid: str) -> None:
-        n = board.nodes[nid]
-        out_edges = [e for e in board.edges if e.src == nid]
-        in_edges = [e for e in board.edges if e.dst == nid]
-        lines = [
-            "---",
-            f"kind: {n.kind}",
-            f"speaker: {n.speaker or ''}",
-            f"session: \"[[{self.session}]]\"",
-            f"step: {n.born}",
-            f"tags: [whiteboard, {n.kind}]",
-            "---",
-            f"# {n.label}",
-            "",
-        ]
-        if n.detail:
-            lines += [n.detail, ""]
-        if in_edges:
-            lines.append("## From")
-            lines += [f"- {e.relation.replace('_', ' ')} ← [[{note_name(board.nodes[e.src].label)}]]"
-                      for e in in_edges if e.src in board.nodes]
-            lines.append("")
-        if out_edges:
-            lines.append("## Leads to")
-            lines += [f"- {e.relation.replace('_', ' ')} → [[{note_name(board.nodes[e.dst].label)}]]"
-                      for e in out_edges if e.dst in board.nodes]
-            lines.append("")
-        lines.append(f"Raised in [[{self.session}]] at step {n.born}.")
-        self.write(f"{self.base}/ideas/{note_name(n.label)}.md", "\n".join(lines) + "\n", append=False)
+def _status_md(it: dict) -> str:
+    text = it["text"] + (f" — {it['owner']}" if it.get("owner") else "")
+    st = it.get("status")
+    if st == "rejected":
+        text = f"~~{text}~~"
+    elif st == "decided":
+        text = f"**{text}** ✓"
+    if it.get("note"):
+        text += f" → *{it['note']}*"
+    return text
+
+
+def board_markdown(b: dict, session: str, step: int) -> str:
+    """The board as an Obsidian note: tasks, tables and Mermaid flowcharts."""
+    out = ["---", "type: whiteboard", f"session: \"[[{session}]]\"", f"step: {step}", "---",
+           f"# {b.get('title', '')}", ""]
+    if b.get("subtitle"):
+        out += [f"*{b['subtitle']}*", ""]
+    for sec in b.get("sections", []):
+        out += [f"## {sec['title']}", ""]
+        k = sec["kind"]
+        if k == "text":
+            out += [it["text"] for it in sec["items"]] + [""]
+        elif k in ("list", "checklist"):
+            for it in sec["items"]:
+                box = ("- [x] " if it.get("status") == "done" else "- [ ] ") if k == "checklist" or it.get("type") == "action" else "- "
+                q = "❓ " if it.get("type") == "question" and it.get("status") != "answered" else ""
+                out.append(box + q + _status_md(it))
+                out += [f"    - {_status_md(c)}" for c in it.get("children", [])]
+            out.append("")
+        elif k == "flow":
+            out += ["```mermaid", "flowchart LR"]
+            for it in sec["items"]:
+                label = it["text"].replace('"', "'")
+                out.append(f'    {it["id"].replace("-", "_")}["{label}"]')
+            for a, bb, lab in sec.get("links", []):
+                arrow = f'-->|"{lab}"|' if lab else "-->"
+                out.append(f'    {a.replace("-", "_")} {arrow} {bb.replace("-", "_")}')
+            out += ["```", ""]
+        elif k == "table":
+            out.append("| " + " | ".join(sec["columns"]) + " |")
+            out.append("|" + " --- |" * len(sec["columns"]))
+            for r in sec["rows"]:
+                cells = [c.replace("|", "/") for c in r["cells"]]
+                if r.get("status") == "rejected":
+                    cells = [f"~~{c}~~" if c else c for c in cells]
+                elif r.get("status") == "decided":
+                    cells[0] = f"**{cells[0]}** ✓"
+                out.append("| " + " | ".join(cells) + " |")
+            out.append("")
+    return "\n".join(out) + "\n"

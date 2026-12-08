@@ -24,9 +24,9 @@
     padding: 4px 10px; cursor: pointer; color: var(--ink); }
   button:hover { border-color: #c5bfb2; }
   button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
-  main { position: relative; overflow: hidden; }
-  #stage video, #stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-  #svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  main { position: relative; overflow: auto; }
+  #stage video, #stage img { display: block; width: 100%; max-width: 1500px; margin: 0 auto; }
+  #svg { display: block; width: 100%; max-width: 1500px; margin: 0 auto; font-family: "DejaVu Sans", Inter, system-ui, sans-serif; }
   .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
   aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
   aside section { padding: 12px 16px; border-bottom: 1px solid var(--line); }
@@ -50,13 +50,12 @@
   #say input { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-width: 0; }
   #say input[name=speaker] { width: 70px; }
   #say input[name=text] { flex: 1; }
-  .node rect { stroke: #495057; stroke-width: 1.5; rx: 6; cursor: pointer; }
-  .node.focus rect { stroke: var(--ink); stroke-width: 4; }
-  .node.new rect { animation: pop .6s ease-out; }
-  @keyframes pop { from { opacity: 0; transform: scale(.6); } }
-  .node text { font-size: 15px; fill: var(--ink); pointer-events: none; }
-  .node .tag { font-size: 10px; fill: #495057; text-transform: uppercase; }
-  .edge { fill: none; stroke-width: 2; }
+  #svg g[data-g] { cursor: pointer; }
+  #svg g.changed { animation: flash 1.6s ease-out; }
+  #svg g.added { animation: appear .7s ease-out; }
+  @keyframes flash { 0% { filter: drop-shadow(0 0 6px #f59f00); } 100% { filter: none; } }
+  @keyframes appear { from { opacity: 0; } }
+  .chg { margin: 2px 0; font-size: 13px; }
   kbd { font-size: 11px; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; color: var(--muted); }
 </style>
 </head>
@@ -68,7 +67,7 @@
   <span style="color:var(--muted)"><kbd>←</kbd><kbd>→</kbd> step · <kbd>L</kbd> live · <kbd>Space</kbd> replay</span>
   <select id="mode" title="Board renderer">
     <option value="manim">Manim</option>
-    <option value="svg">Live sketch</option>
+    <option value="svg">Live board</option>
   </select>
 </header>
 <main id="stage"><svg id="svg"></svg><div class="empty" id="empty">Waiting for the conversation to start…</div></main>
@@ -144,11 +143,9 @@ function select(i, animate = true) {
   const step = S.history[i];
   $("stepTitle").textContent = `Step ${i + 1} of ${S.history.length} · ${new Date(step.ts * 1000).toLocaleTimeString()}`;
   $("summary").textContent = step.summary || "";
-  const nodes = Object.fromEntries(step.nodes.map((n) => [n.id, n]));
-  $("added").innerHTML = step.ops.filter((o) => o.op === "add_node").map((o) =>
-    `<span class="chip" style="background:${color(o.kind)}" data-node="${esc(o.id)}">${esc(o.label)}</span>`).join("")
-    + step.ops.filter((o) => o.op === "update_node").map((o) =>
-    `<span class="chip" data-node="${esc(o.id)}">✎ ${esc(nodes[o.id]?.label)}</span>`).join("");
+  $("added").innerHTML = (step.changes || []).slice(0, 14).map((c) =>
+    `<div class="chg">${esc(c).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}</div>`).join("")
+    + ((step.changes || []).length > 14 ? `<div class="chg" style="color:var(--muted)">+${step.changes.length - 14} more</div>` : "");
   $("stepTranscript").innerHTML = step.transcript.map((u) => `<p class="utt"><b>${esc(u.speaker || "?")}:</b> ${esc(u.text)}</p>`).join("")
     || '<span style="color:var(--muted)">—</span>';
   drawTimeline();
@@ -185,50 +182,49 @@ function maybeStop() { if (S.sel >= S.history.length - 1) { S.playing = false; $
 
 function drawSvg(step, animate) {
   const svg = $("svg");
-  const nodes = step.nodes;
-  if (!nodes.length) { svg.innerHTML = ""; return; }
-  const W = 3.4, H = 1.3, pad = 2;
-  const xs = nodes.map((n) => n.x), ys = nodes.map((n) => -n.y);
-  const minx = Math.min(...xs) - W / 2 - pad, maxx = Math.max(...xs) + W / 2 + pad;
-  const miny = Math.min(...ys) - H / 2 - pad, maxy = Math.max(...ys) + H / 2 + pad;
-  const k = 60; // px per board unit
-  svg.setAttribute("viewBox", `${minx * k} ${miny * k} ${(maxx - minx) * k} ${(maxy - miny) * k}`);
-  const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
-  const isNew = (n) => animate && n.born === step.index;
-  let out = `<defs>${Object.entries(REL).map(([r, c]) =>
-    `<marker id="ar-${r}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="${c}"/></marker>`).join("")}</defs>`;
-  for (const e of step.edges) {
-    const a = byId[e.src], b = byId[e.dst]; if (!a || !b) continue;
-    const [x1, y1] = clip(a, b, W, H), [x2, y2] = clip(b, a, W, H);
-    out += `<path class="edge" d="M${x1 * k},${y1 * k}L${x2 * k},${y2 * k}" stroke="${REL[e.relation] || "#868E96"}"
-      ${e.relation === "contradicts" ? 'stroke-dasharray="6 5"' : ""} marker-end="url(#ar-${e.relation})"><title>${esc(e.relation)}</title></path>`;
-  }
-  for (const n of nodes) {
-    const lines = wrap(n.label, 20);
-    const x = (n.x - W / 2) * k, y = (-n.y - H / 2) * k;
-    out += `<g class="node ${n.id === step.focus ? "focus" : ""} ${isNew(n) ? "new" : ""}" data-node="${esc(n.id)}" style="transform-origin:${n.x * k}px ${-n.y * k}px">
-      <rect x="${x}" y="${y}" width="${W * k}" height="${H * k}" fill="${color(n.kind)}"><title>${esc(n.detail || n.label)}</title></rect>
-      <text class="tag" x="${x}" y="${y - 5}">${esc(n.kind)}${n.speaker ? " · " + esc(n.speaker) : ""}</text>
-      ${lines.map((l, i) => `<text x="${x + 10}" y="${y + 24 + i * 19}">${esc(l)}</text>`).join("")}</g>`;
+  const L = step.layout;
+  if (!L) { svg.innerHTML = ""; return; }
+  svg.setAttribute("viewBox", `0 0 ${L.w} ${L.h}`);
+  svg.style.background = L.bg;
+  const d = step.diff || {};
+  const keyToGroup = (k) => k.startsWith("links:") ? "link:" + k.slice(6) : k.startsWith("columns:") ? k : k;
+  const added = new Set((d.added || []).map(keyToGroup)), changed = new Set((d.changed || []).map(keyToGroup));
+  const groups = new Map();
+  for (const p of L.prims) { if (!groups.has(p.g)) groups.set(p.g, []); groups.get(p.g).push(p); }
+  let out = `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="context-stroke"/></marker></defs>`;
+  for (const [g, prims] of groups) {
+    const isAdded = animate && ([...added].some((a) => g === a || g.startsWith(a + ":")));
+    const isChanged = animate && !isAdded && changed.has(g);
+    out += `<g data-g="${esc(g)}" class="${isAdded ? "added" : ""} ${isChanged ? "changed" : ""}">`;
+    for (const p of prims) {
+      if (p.t === "text") {
+        out += `<text x="${p.x}" y="${p.y + p.size * 0.92}" font-size="${p.size}" fill="${p.color}"
+          font-weight="${p.bold ? 700 : 400}" font-style="${p.italic ? "italic" : "normal"}"
+          ${p.maxw && p.text.length * p.size * 0.55 > p.maxw ? `textLength="${p.maxw}" lengthAdjust="spacingAndGlyphs"` : ""}
+          >${esc(p.text)}</text>`;
+      } else if (p.t === "rect") {
+        out += `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="${p.r}" fill="${p.fill}"
+          stroke="${p.stroke}" stroke-width="${p.sw * 0.03}" ${p.dash ? 'stroke-dasharray="0.15 0.1"' : ""}/>`;
+      } else {
+        out += `<line x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}" stroke="${p.color}" stroke-width="${p.sw * 0.03}"
+          ${p.arrow ? 'marker-end="url(#arrow)"' : ""} ${p.dash ? 'stroke-dasharray="0.15 0.1"' : ""}/>`;
+      }
+    }
+    out += `</g>`;
   }
   svg.innerHTML = out;
 }
 
-function clip(a, b, W, H) {
-  const ax = a.x, ay = -a.y, dx = b.x - a.x, dy = -b.y - ay;
-  const t = Math.min(dx ? (W / 2) / Math.abs(dx) : 1e9, dy ? (H / 2) / Math.abs(dy) : 1e9, 1);
-  return [ax + dx * t, ay + dy * t];
-}
-function wrap(s, n) {
-  const out = []; let cur = "";
-  for (const w of s.split(/\s+/)) { if ((cur + " " + w).trim().length > n && cur) { out.push(cur); cur = w; } else cur = (cur + " " + w).trim(); }
-  if (cur) out.push(cur); return out.slice(0, 3);
+// group key -> first step it appeared in (for click-to-jump)
+function firstSeen(g) {
+  for (const s of S.history) if (s.layout && s.layout.prims.some((p) => p.g === g)) return s.index;
+  return null;
 }
 
 function drawTimeline() {
   $("timeline").innerHTML = S.history.map((s, i) => {
-    const adds = s.ops.filter((o) => o.op === "add_node").length;
-    const h = 8 + Math.min(26, adds * 6);
+    const adds = ((s.diff || {}).added || []).length + ((s.diff || {}).changed || []).length;
+    const h = 8 + Math.min(26, adds * 3);
     return `<div class="tick ${S.renders[i] ? "rendered" : ""} ${i === S.sel ? "sel" : ""}" style="height:${h}px"
       data-i="${i}" data-tip="${esc(`#${i + 1} ${s.summary || ""}`.slice(0, 90))}"></div>`;
   }).join("");
@@ -237,8 +233,8 @@ function drawTimeline() {
 
 // Click a sticky/chip: jump to the step where that idea was born.
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-node]");
-  if (t) { const n = S.history[S.sel].nodes.find((n) => n.id === t.dataset.node); if (n) { S.live = false; select(n.born); } }
+  const t = e.target.closest("#svg [data-g]");
+  if (t && /^(item|link):/.test(t.dataset.g)) { const i = firstSeen(t.dataset.g); if (i !== null && i !== S.sel) { S.live = false; select(i); } }
   const tick = e.target.closest(".tick");
   if (tick) { S.live = false; select(+tick.dataset.i); }
 });

@@ -1,62 +1,95 @@
 import json
-from pathlib import Path
 
-from notetaker.agents import CommandAgent, HeuristicAgent, extract_json
-from notetaker.board import Board
-from notetaker.obsidian import ObsidianSink
+from notetaker.agents import CommandAgent, HeuristicAgent, extract_json, parse_result
+from notetaker.board import Board, normalize
+from notetaker.layout import layout_board
+from notetaker.obsidian import ObsidianSink, board_markdown
 from notetaker.session import Session, SessionConfig
 from notetaker.sources import parse_line
 
+BOARD = {
+    "title": "Plan", "subtitle": "A & B",
+    "sections": [
+        {"id": "goal", "title": "Goal", "kind": "text", "items": [{"text": "Ship a live whiteboard"}]},
+        {"id": "qs", "title": "Open questions", "kind": "list",
+         "items": [{"id": "renderer", "text": "Which renderer?", "type": "question",
+                    "children": [{"text": "Manim"}, {"text": "SVG"}]}]},
+        {"id": "flow", "title": "How it works", "kind": "flow",
+         "items": [{"id": "mic", "text": "Mic"}, {"id": "stt", "text": "Whisper"}, {"id": "agent", "text": "Agent"},
+                   {"id": "md", "text": "Obsidian"}],
+         "links": [["mic", "stt"], ["stt", "agent", "batched"], ["agent", "md"], ["agent", "nope"]]},
+        {"id": "opts", "title": "Options", "kind": "table", "columns": ["Option", "Pros", "Cons"],
+         "rows": [{"cells": ["Manim", "pretty", "slow"]}, ["SVG", "fast"]]},
+        {"id": "next", "title": "Next steps", "kind": "checklist", "items": [{"text": "Write README", "owner": "Ana"}]},
+        {"title": "", "items": []},  # dropped: no title
+        "garbage",
+    ],
+}
 
-def test_board_apply_dedupes_and_links():
-    b = Board()
-    b.apply([{"op": "add_node", "id": "a", "label": "Local first", "kind": "topic"},
-             {"op": "add_node", "id": "b", "label": "Manim board", "parent": "a"}])
-    s = b.apply([{"op": "add_node", "id": "a2", "label": "local first"},          # dup by label
-                 {"op": "link", "src": "b", "dst": "Local first", "relation": "supports"},
-                 {"op": "update_node", "id": "b", "kind": "decision"},
-                 {"op": "link", "src": "a", "dst": "missing"},                     # ignored
-                 {"op": "bogus"}])
-    assert set(b.nodes) == {"a", "b"}
-    assert b.nodes["b"].kind == "decision"
-    assert len(b.edges) == 2
-    assert [o["op"] for o in s.ops] == ["link", "update_node"]
-    assert len(b.history) == 2 and len(b.history[0].nodes) == 2
+
+def test_normalize_clamps_and_validates():
+    b = normalize(BOARD)
+    assert [s["id"] for s in b["sections"]] == ["goal", "qs", "flow", "opts", "next"]
+    flow = b["sections"][2]
+    assert flow["links"] == [["mic", "stt", ""], ["stt", "agent", "batched"], ["agent", "md", ""]]
+    opts = b["sections"][3]
+    assert opts["rows"][1]["cells"] == ["SVG", "fast", ""]
+    assert b["sections"][1]["items"][0]["children"][0]["id"] == "manim"
 
 
-def test_positions_are_stable_and_non_overlapping():
-    b = Board()
-    b.apply([{"op": "add_node", "id": "root", "label": "Root"}])
-    for i in range(12):
-        b.apply([{"op": "add_node", "id": f"n{i}", "label": f"Node {i}", "parent": "root" if i % 2 else None}])
-    first = (b.history[1].nodes[1]["x"], b.history[1].nodes[1]["y"])
-    assert (b.nodes["n0"].x, b.nodes["n0"].y) == first
-    pts = [(n.x, n.y) for n in b.nodes.values()]
-    for i, p in enumerate(pts):
-        for q in pts[i + 1:]:
-            assert abs(p[0] - q[0]) >= Board.NOTE_W * 0.99 or abs(p[1] - q[1]) >= Board.NOTE_H * 0.99
+def test_ids_survive_rewording_free_agent_output():
+    b1 = normalize(BOARD)
+    raw = json.loads(json.dumps(BOARD))
+    raw["sections"][4]["items"][0] = {"text": "Write README", "owner": "Ana", "status": "done"}  # no id
+    b2 = normalize(raw, b1)
+    assert b2["sections"][4]["items"][0]["id"] == b1["sections"][4]["items"][0]["id"]
+
+
+def test_commit_diff_and_changes():
+    board = Board()
+    board.commit(BOARD, summary="start")
+    raw = json.loads(json.dumps(board.current))
+    raw["sections"][1]["items"][0].update(status="answered", note="Both")
+    raw["sections"][3]["rows"][0]["status"] = "decided"
+    raw["sections"].append({"title": "Risks", "kind": "list", "items": [{"text": "Latency", "type": "risk"}]})
+    s = board.commit(raw)
+    assert "item:qs:renderer" in s.diff["status"]
+    assert "section:risks" in s.diff["added"]
+    assert any(c.startswith("answered") for c in s.changes)
+    assert s.layout["prims"] and s.layout["w"] > 10
+
+
+def test_layout_has_no_overlapping_zones():
+    lay = layout_board(normalize(BOARD))
+    zones = [p for p in lay["prims"] if p["t"] == "rect" and p["g"].startswith("section:")]
+    assert len(zones) == 5
+    for i, a in enumerate(zones):
+        for b in zones[i + 1:]:
+            overlap = a["x"] < b["x"] + b["w"] and b["x"] < a["x"] + a["w"] and a["y"] < b["y"] + b["h"] and b["y"] < a["y"] + a["h"]
+            assert not overlap, (a["g"], b["g"])
+    assert all(p["y"] + 0.01 < lay["h"] for p in lay["prims"] if p["t"] == "text")
 
 
 def test_save_load_roundtrip(tmp_path):
     b = Board()
-    b.apply([{"op": "add_node", "id": "x", "label": "X"}], summary="hi")
+    b.commit(BOARD, summary="hi")
     b.save(tmp_path / "board.json")
     b2 = Board.load(tmp_path / "board.json")
-    assert b2.nodes["x"].label == "X" and b2.history[0].summary == "hi"
+    assert b2.current == b.current and b2.history[0].summary == "hi"
 
 
 def test_extract_json_from_noisy_output():
-    out = 'Sure! ```json\n{"summary": "s {x}", "ops": [{"op": "focus", "id": "a"}]}\n``` done'
-    assert extract_json(out)["ops"][0]["id"] == "a"
+    out = 'Sure! ```json\n{"summary": "s {x}", "board": {"title": "T", "sections": []}}\n``` done {"x": 1}'
+    assert extract_json(out)["board"]["title"] == "T"
+    assert parse_result(out).summary == "s {x}"
 
 
 def test_command_agent_with_fake_cli(tmp_path):
     fake = tmp_path / "fake_agent.py"
     fake.write_text('import sys, json; sys.stdin.read(); print("thinking...\\n" + json.dumps('
-                    '{"summary": "ok", "notes": "- n", "ops": [{"op": "add_node", "id": "i", "label": "Idea"}]}))')
-    agent = CommandAgent(f"python3 {fake}")
-    res = agent.run("(empty)", [{"speaker": "A", "text": "hello"}])
-    assert res.summary == "ok" and res.ops[0]["label"] == "Idea"
+                    '{"summary": "ok", "notes": "- n", "board": {"title": "T", "sections": []}}))')
+    res = CommandAgent(f"python3 {fake}").run({"title": "", "sections": []}, [{"speaker": "A", "text": "hello"}])
+    assert res.summary == "ok" and res.board["title"] == "T"
 
 
 def test_parse_line():
@@ -67,21 +100,26 @@ def test_parse_line():
     assert parse_line('{"speaker": "C", "text": "j"}')["speaker"] == "C"
 
 
+def test_board_markdown_has_tasks_tables_and_mermaid():
+    md = board_markdown(normalize(BOARD), "s", 0)
+    assert "- [ ] Write README — Ana" in md and "```mermaid" in md and "| Option | Pros | Cons |" in md
+
+
 def test_session_end_to_end_with_obsidian_files(tmp_path):
     vault = tmp_path / "vault"
-    sink = ObsidianSink(vault, "demo", mode="files")
     cfg = SessionConfig(name="demo", root=tmp_path / "sessions", batch_utterances=2, render=False)
-    s = Session(cfg, HeuristicAgent(), sink)
+    s = Session(cfg, HeuristicAgent(), ObsidianSink(vault, "demo", mode="files"))
     lines = [{"speaker": "Ana", "text": "We should build a local first whiteboard"},
-             {"speaker": "Ben", "text": "What if it draws ideas live while we talk?"},
-             {"speaker": "Ana", "text": "Let's go with Manim for the board"}]
+             {"speaker": "Ben", "text": "How do we tell speakers apart?"},
+             {"speaker": "Ana", "text": "Let's go with one mic per person"},
+             {"speaker": "Ben", "text": "I'll build the menu bar app"}]
     events = []
     s.listeners.append(events.append)
     s.run(iter(lines))
     assert len(s.board.history) == 2
     assert any(e["type"] == "step" for e in events)
-    note = (vault / "Whiteboard/demo/demo.md").read_text()
-    assert "## Step 0" in note and "[[" in note
-    assert len(list((vault / "Whiteboard/demo/ideas").glob("*.md"))) == 3
-    data = json.loads((tmp_path / "sessions/demo/board.json").read_text())
-    assert len(data["history"]) == 2
+    zones = {sec["id"]: sec for sec in s.board.current["sections"]}
+    assert zones["questions"]["items"][0]["status"] == "answered"
+    assert zones["next"]["items"][0]["owner"] == "Ben"
+    assert "## " in (vault / "Whiteboard/demo/demo.md").read_text()
+    assert "- [ ] " in (vault / "Whiteboard/demo/demo – board.md").read_text()

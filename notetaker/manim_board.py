@@ -1,14 +1,17 @@
-"""Manim rendering of board steps.
+"""Manim rendering of whiteboard steps.
 
-Each history step is rendered to
-  frames/step_NNNN.png  – the board as it stands after the step (what the viewer
-                          scrubs through), and
-  clips/step_NNNN.mp4   – a short transition from the previous step: the camera
-                          glides to fit the board while new sticky notes and
-                          arrows are drawn in.
+Each history step becomes
+  clips/step_NNNN.mp4   the edit from the previous board to this one: zones
+                        grow, items are written in, answered questions get
+                        their answer, dropped ideas get struck through
+  frames/step_NNNN.png  the board after the step (the last frame of the clip)
 
-Run as a worker so Manim's global config and memory stay out of the live
-process:  python -m notetaker.manim_board <session_dir> <step_index> [quality]
+It draws the same display list as the browser (see layout.py). Primitives are
+grouped by key, so a group that exists in both steps is transformed in place
+instead of redrawn.
+
+Run as a worker so Manim's global config stays out of the live process:
+    python -m notetaker.manim_board <session_dir> <step_index> [quality]
 """
 
 from __future__ import annotations
@@ -17,123 +20,108 @@ import json
 import shutil
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
-KIND_COLORS = {
-    "topic": "#4C6EF5",
-    "idea": "#FFD43B",
-    "question": "#74C0FC",
-    "decision": "#69DB7C",
-    "action": "#FFA94D",
-    "risk": "#FF8787",
-}
-REL_COLORS = {
-    "expands": "#495057",
-    "supports": "#2B8A3E",
-    "contradicts": "#C92A2A",
-    "answers": "#1971C2",
-    "leads_to": "#5F3DC4",
-    "relates": "#868E96",
-}
-BG = "#F8F6F1"
-INK = "#212529"
+QUALITY = {"low_quality": (1280, 15), "medium_quality": (1920, 30), "high_quality": (2560, 60)}
+EM_AT_48 = 0.689  # height of one em, in Manim units, for Text(font_size=48) with DejaVu/Inter
+FONT = "DejaVu Sans"
 
 
-def bounds(nodes: list[dict], pad: float = 2.2) -> tuple[float, float, float, float]:
-    if not nodes:
-        return (0.0, 0.0, 14.2, 8.0)
-    xs = [n["x"] for n in nodes]
-    ys = [n["y"] for n in nodes]
-    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
-    w = max(max(xs) - min(xs) + 2 * pad + 2, 14.2)
-    h = max(max(ys) - min(ys) + 2 * pad, 8.0)
-    w = max(w, h * 16 / 9)  # keep 16:9
-    return (cx, cy, w, w * 9 / 16)
+def _build(layout: dict, W: float, H: float):
+    """Display list -> {group key: VGroup} in draw order."""
+    import numpy as np
+    from manim import (BOLD, ITALIC, NORMAL, Arrow, DashedVMobject, Line, RoundedRectangle, Text, VGroup)
+
+    def P(x, y):
+        return np.array([x - W / 2, H / 2 - y, 0.0])
+
+    groups: dict[str, VGroup] = {}
+    for p in layout["prims"]:
+        t = p["t"]
+        if t == "text":
+            fs = 48 * p["size"] / EM_AT_48
+            mob = Text("|" + p["text"], font=FONT, font_size=fs, color=p["color"],
+                       weight=BOLD if p["bold"] else NORMAL, slant=ITALIC if p["italic"] else NORMAL)
+            bar = mob[0]
+            # anchor on the "|" strut so every line shares a baseline regardless of its glyphs
+            mob.shift(P(p["x"], p["y"] + p["size"] * 0.08) - np.array([bar.get_left()[0], bar.get_top()[1], 0]))
+            gap = mob[1].get_left()[0] - bar.get_right()[0] if len(mob) > 1 else 0
+            mob.remove(bar)
+            mob.shift([-(bar.width + gap), 0, 0])
+            if p.get("maxw") and mob.width > p["maxw"]:
+                mob.stretch_to_fit_width(p["maxw"], about_edge=np.array([-1, 0, 0]))
+        elif t == "rect":
+            mob = RoundedRectangle(width=p["w"], height=p["h"], corner_radius=min(p["r"], p["h"] / 2.5),
+                                   stroke_color=p["stroke"], stroke_width=p["sw"] * 2.2,
+                                   fill_color=p["fill"] if p["fill"] != "none" else "#ffffff",
+                                   fill_opacity=0 if p["fill"] == "none" else 1)
+            mob.move_to(P(p["x"] + p["w"] / 2, p["y"] + p["h"] / 2))
+            if p["dash"]:
+                mob = DashedVMobject(mob, num_dashes=40)
+        else:
+            a, b = P(p["x1"], p["y1"]), P(p["x2"], p["y2"])
+            if p["arrow"]:
+                mob = Arrow(a, b, buff=0.04, color=p["color"], stroke_width=p["sw"] * 2.2,
+                            max_tip_length_to_length_ratio=0.5, tip_length=0.2)
+            else:
+                mob = Line(a, b, color=p["color"], stroke_width=p["sw"] * 2.2)
+            if p["dash"]:
+                mob = DashedVMobject(mob)
+        groups.setdefault(p["g"], VGroup()).add(mob)
+    return groups
 
 
-def _build_scene_class():
-    from manim import (LEFT, UP, Arrow, Circumscribe, Create, DashedVMobject, GrowFromCenter, LaggedStart,
-                       MovingCameraScene, RoundedRectangle, Text, VGroup)
+def _scene_class():
+    from manim import (Circumscribe, Create, FadeIn, FadeOut, LaggedStart, Scene, Transform, Write, UP)
 
-    class BoardScene(MovingCameraScene):
+    class BoardScene(Scene):
         def __init__(self, prev: dict | None, cur: dict, **kw):
             self.prev, self.cur = prev, cur
             super().__init__(**kw)
 
-        def sticky(self, n: dict, focus: bool) -> VGroup:
-            label = textwrap.fill(n["label"], 20)
-            txt = Text(label, font_size=22, color=INK, line_spacing=0.8)
-            w = max(txt.width + 0.5, 2.2)
-            h = max(txt.height + 0.4, 0.8)
-            box = RoundedRectangle(width=w, height=h, corner_radius=0.12, fill_color=KIND_COLORS.get(n["kind"], "#FFD43B"),
-                                   fill_opacity=0.95, stroke_color=INK if focus else "#495057",
-                                   stroke_width=5 if focus else 1.5)
-            tag = Text(n["kind"].upper() + (f" · {n['speaker']}" if n.get("speaker") else ""), font_size=14, color="#343A40")
-            tag.next_to(box, UP, buff=0.06).align_to(box, LEFT)
-            g = VGroup(box, txt, tag)
-            g.move_to([n["x"], n["y"], 0])
-            g.box = box
-            return g
-
-        def arrow(self, e: dict, mobs: dict):
-            a, b = mobs[e["src"]].box, mobs[e["dst"]].box
-            ar = Arrow(a.get_center(), b.get_center(), buff=0, stroke_width=3, tip_length=0.22,
-                       color=REL_COLORS.get(e["relation"], "#868E96"))
-            # trim to box borders
-            start = _border_point(a, b.get_center())
-            end = _border_point(b, a.get_center())
-            ar.put_start_and_end_on(start, end)
-            return DashedVMobject(ar, num_dashes=18) if e["relation"] == "contradicts" else ar
-
         def construct(self):
-            self.camera.background_color = BG
-            cur, prev = self.cur, self.prev or {"nodes": [], "edges": []}
-            old_ids = {n["id"] for n in prev["nodes"]}
-            old_edges = {(e["src"], e["dst"]) for e in prev["edges"]}
-            focus = cur.get("focus")
+            cur = self.cur["layout"]
+            W, H = cur["w"], cur["h"]
+            prev = self.prev["layout"] if self.prev else {"prims": []}
+            old = _build(prev, W, H)
+            new = _build(cur, W, H)
+            old_p = {g: [p for p in prev["prims"] if p["g"] == g] for g in old}
+            new_p = {g: [p for p in cur["prims"] if p["g"] == g] for g in new}
+            status_keys = set(self.cur["diff"].get("status", []))
 
-            mobs = {n["id"]: self.sticky(n, n["id"] == focus) for n in cur["nodes"]}
-            arrows = {(e["src"], e["dst"]): self.arrow(e, mobs) for e in cur["edges"]
-                      if e["src"] in mobs and e["dst"] in mobs}
+            for g, m in old.items():
+                self.add(m)
 
-            # Start from the previous board, camera on the previous framing.
-            frame = self.camera.frame
-            pcx, pcy, pw, _ = bounds([n for n in cur["nodes"] if n["id"] in old_ids])
-            frame.set(width=pw).move_to([pcx, pcy, 0])
-            for k, ar in arrows.items():
-                if k in old_edges:
-                    self.add(ar)
-            for nid, m in mobs.items():
-                if nid in old_ids:
-                    self.add(m)
+            moves, removed, added, highlight = [], [], [], []
+            for g, m in old.items():
+                if g not in new:
+                    removed.append(FadeOut(m))
+                elif old_p[g] != new_p[g]:
+                    moves.append(Transform(m, new[g]))
+                    if g in status_keys:
+                        highlight.append(m)
+            for g, m in new.items():
+                if g not in old:
+                    added.append(m)
 
-            new_nodes = [m for nid, m in mobs.items() if nid not in old_ids]
-            new_arrows = [ar for k, ar in arrows.items() if k not in old_edges]
-            cx, cy, w, _ = bounds(cur["nodes"])
-            anims = [frame.animate.set(width=w).move_to([cx, cy, 0])]
-            if new_nodes:
-                anims.append(LaggedStart(*[GrowFromCenter(m) for m in new_nodes], lag_ratio=0.25))
-            self.play(*anims, run_time=1.2)
-            if new_arrows:
-                self.play(LaggedStart(*[Create(a) for a in new_arrows], lag_ratio=0.2), run_time=0.8)
-            if focus in mobs:
-                self.play(Circumscribe(mobs[focus].box, color=INK, buff=0.12), run_time=0.8)
-            self.wait(0.3)
+            if removed or moves:
+                self.play(*removed, *moves, run_time=1.0)
+            if added:
+                anims = []
+                for m in added:
+                    key = next(g for g, mm in new.items() if mm is m)
+                    if key.startswith(("section:", "title", "subtitle")):
+                        anims.append(FadeIn(m, shift=UP * 0.1))
+                    elif key.startswith("link:"):
+                        anims.append(Create(m))
+                    else:
+                        anims.append(Write(m) if len(m) <= 30 else FadeIn(m))
+                self.play(LaggedStart(*anims, lag_ratio=0.15), run_time=min(3.0, 0.6 + 0.25 * len(anims)))
+            for m in highlight[:4]:
+                self.play(Circumscribe(m, color="#f59f00", buff=0.08, time_width=0.6), run_time=0.6)
+            self.wait(0.4)
 
     return BoardScene
-
-
-def _border_point(box, toward):
-    """Point where the segment from box centre to `toward` leaves the box."""
-    import numpy as np
-    c = box.get_center()
-    d = np.array(toward) - c
-    if not d[0] and not d[1]:
-        return c
-    hw, hh = box.width / 2, box.height / 2
-    t = min(hw / abs(d[0]) if d[0] else 1e9, hh / abs(d[1]) if d[1] else 1e9)
-    return c + d * min(t, 1.0)
 
 
 def render_step(session_dir: Path, index: int, quality: str = "low_quality") -> dict:
@@ -148,11 +136,14 @@ def render_step(session_dir: Path, index: int, quality: str = "low_quality") -> 
     clips.mkdir(parents=True, exist_ok=True)
     media = session_dir / ".manim"
     name = f"step_{index:04d}"
-    BoardScene = _build_scene_class()
-    with tempconfig({"quality": quality, "media_dir": str(media), "output_file": name,
-                     "write_to_movie": True, "disable_caching": True,
-                     "verbosity": "ERROR", "progress_bar": "none", "background_color": BG}):
-        BoardScene(prev, cur).render()
+    W, H = cur["layout"]["w"], cur["layout"]["h"]
+    px_w, fps = QUALITY.get(quality, QUALITY["low_quality"])
+    px_h = int(px_w * H / W) // 2 * 2
+    with tempconfig({"media_dir": str(media), "output_file": name, "write_to_movie": True,
+                     "disable_caching": True, "verbosity": "ERROR", "progress_bar": "none",
+                     "background_color": cur["layout"]["bg"], "pixel_width": px_w, "pixel_height": px_h,
+                     "frame_rate": fps, "frame_width": W, "frame_height": H}):
+        _scene_class()(prev, cur).render()
     out = {"index": index}
     movies = sorted(media.rglob(f"{name}.mp4"), key=lambda p: p.stat().st_mtime)
     if movies:

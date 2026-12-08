@@ -9,6 +9,7 @@ dependencies = []
 [project.optional-dependencies]
 manim = ["manim>=0.18"]
 audio = ["faster-whisper>=1.0", "sounddevice>=0.4", "numpy"]
+mac = ["rumps>=0.4; sys_platform == 'darwin'"]
 dev = ["pytest"]
 
 [project.scripts]

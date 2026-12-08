@@ -1,255 +1,277 @@
-"""Idea board: a growing graph of ideas with an append-only history of snapshots.
+"""The whiteboard as a structured document, plus its append-only history.
 
-The agent never edits the board directly. It returns a list of *ops*
-(add_node, link, update_node, focus) which are validated and applied here, so
-a confused model can't corrupt state. Every applied batch becomes a new step
-in the history, which is what the viewer and the Manim renderer navigate.
+A well-kept whiteboard has structure: a title, a few labelled zones, and the
+right *shape* for each zone. Bullets for ideas, a checklist with owners for
+actions, boxes and arrows when someone explains a process, a table when
+options are compared. It is also *edited*: questions get answered, ideas get
+crossed out, duplicates get merged, phrasing gets tightened.
+
+So the agent does not emit "add node" events. Each step it returns the whole
+revised board (see `normalize`), and we keep every revision. The diff between
+revisions drives the animation and the change log.
 """
 
 from __future__ import annotations
 
 import copy
 import json
-import math
 import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-KINDS = ("topic", "idea", "question", "decision", "action", "risk")
-RELATIONS = ("expands", "supports", "contradicts", "answers", "leads_to", "relates")
+SECTION_KINDS = ("text", "list", "checklist", "flow", "table")
+ITEM_TYPES = ("idea", "question", "decision", "action", "risk", "fact")
+STATUSES = ("open", "answered", "decided", "rejected", "done")
+
+LIMITS = {"sections": 9, "items": 12, "children": 5, "flow": 9, "rows": 7, "cols": 4,
+          "text": 90, "note": 70, "title": 40, "cell": 60}
 
 
-@dataclass
-class Node:
-    id: str
-    label: str
-    kind: str = "idea"
-    speaker: str | None = None
-    detail: str = ""
-    born: int = 0          # step index where the node first appeared
-    updated: int = 0       # last step that touched it
-    x: float = 0.0         # stable layout position (board units)
-    y: float = 0.0
+def slugify(text: str, n: int = 32) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")
+    return s[:n].strip("-") or "x"
 
 
-@dataclass
-class Edge:
-    src: str
-    dst: str
-    relation: str = "relates"
-    born: int = 0
+def empty_board(title: str = "Untitled discussion") -> dict:
+    return {"title": title, "subtitle": "", "sections": []}
 
 
+# --------------------------------------------------------------------------
+# normalisation: whatever the agent returns becomes a well-formed board
+# --------------------------------------------------------------------------
+def _clip(v, n: int) -> str:
+    s = re.sub(r"\s+", " ", str(v or "")).strip()
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def normalize(raw: dict, prev: dict | None = None) -> dict:
+    """Validate and clamp an agent-produced board. Never raises on bad content.
+
+    Ids are kept stable: an item without an id, or with a new id but the same
+    text as an item on the previous board, inherits the old id, so the
+    renderer can animate it as an edit instead of a delete+add.
+    """
+    prev = prev or empty_board()
+    old_ids: dict[str, str] = {}  # (section, text) -> id
+    for s in prev.get("sections", []):
+        for it in _all_items(s):
+            old_ids[(s["id"], it["text"].lower())] = it["id"]
+            old_ids[("*", it["text"].lower())] = it["id"]
+
+    out = {
+        "title": _clip(raw.get("title") or prev.get("title") or "Untitled discussion", 60),
+        "subtitle": _clip(raw.get("subtitle") or prev.get("subtitle") or "", 90),
+        "sections": [],
+    }
+    seen_sections: set[str] = set()
+    for rs in (raw.get("sections") or [])[: LIMITS["sections"]]:
+        if not isinstance(rs, dict):
+            continue
+        title = _clip(rs.get("title"), LIMITS["title"])
+        if not title:
+            continue
+        kind = rs.get("kind") if rs.get("kind") in SECTION_KINDS else "list"
+        sid = slugify(rs.get("id") or title)
+        while sid in seen_sections:
+            sid += "-2"
+        seen_sections.add(sid)
+        sec: dict = {"id": sid, "title": title, "kind": kind}
+        used: set[str] = set()
+
+        def item(ri, depth=0):
+            if isinstance(ri, str):
+                ri = {"text": ri}
+            if not isinstance(ri, dict):
+                return None
+            text = _clip(ri.get("text") or ri.get("label"), LIMITS["text"])
+            if not text:
+                return None
+            iid = slugify(ri.get("id") or "") if ri.get("id") else None
+            key_old = old_ids.get((sid, text.lower())) or old_ids.get(("*", text.lower()))
+            if key_old and (iid is None or iid not in _ids(prev)):
+                iid = key_old
+            iid = iid or slugify(text, 24)
+            while iid in used:
+                iid += "-2"
+            used.add(iid)
+            it = {"id": iid, "text": text}
+            if ri.get("type") in ITEM_TYPES:
+                it["type"] = ri["type"]
+            if ri.get("status") in STATUSES:
+                it["status"] = ri["status"]
+            for k, n in (("note", LIMITS["note"]), ("owner", 24), ("speaker", 24)):
+                if ri.get(k):
+                    it[k] = _clip(ri[k], n)
+            if depth == 0 and kind in ("list", "checklist") and ri.get("children"):
+                kids = [item(c, 1) for c in ri["children"][: LIMITS["children"]]]
+                kids = [k for k in kids if k]
+                if kids:
+                    it["children"] = kids
+            return it
+
+        if kind == "table":
+            cols = [_clip(c, 24) for c in (rs.get("columns") or [])][: LIMITS["cols"]]
+            if len(cols) < 2:
+                cols = ["Option", "Notes"]
+            rows = []
+            for rr in (rs.get("rows") or [])[: LIMITS["rows"]]:
+                cells = rr.get("cells") if isinstance(rr, dict) else rr
+                if not isinstance(cells, list) or not cells:
+                    continue
+                cells = [_clip(c, LIMITS["cell"]) for c in cells][: len(cols)]
+                cells += [""] * (len(cols) - len(cells))
+                rid = slugify((rr.get("id") if isinstance(rr, dict) else None) or cells[0], 24)
+                while rid in used:
+                    rid += "-2"
+                used.add(rid)
+                row = {"id": rid, "cells": cells}
+                if isinstance(rr, dict) and rr.get("status") in STATUSES:
+                    row["status"] = rr["status"]
+                rows.append(row)
+            sec.update(columns=cols, rows=rows)
+            if not rows:
+                continue
+        else:
+            limit = LIMITS["flow"] if kind == "flow" else LIMITS["items"]
+            items = [item(ri) for ri in (rs.get("items") or [])[:limit]]
+            sec["items"] = [i for i in items if i]
+            if not sec["items"]:
+                continue
+            if kind == "flow":
+                ids = {i["id"] for i in sec["items"]}
+                links = []
+                for l in rs.get("links") or []:
+                    if isinstance(l, dict):
+                        l = [l.get("from") or l.get("src"), l.get("to") or l.get("dst"), l.get("label")]
+                    if isinstance(l, (list, tuple)) and len(l) >= 2:
+                        a, b = slugify(l[0] or ""), slugify(l[1] or "")
+                        if a in ids and b in ids and a != b:
+                            links.append([a, b, _clip(l[2], 20) if len(l) > 2 and l[2] else ""])
+                if not links:  # default: a straight pipeline in listed order
+                    seq = [i["id"] for i in sec["items"]]
+                    links = [[a, b, ""] for a, b in zip(seq, seq[1:])]
+                sec["links"] = links
+        out["sections"].append(sec)
+    return out
+
+
+def _all_items(sec: dict):
+    for it in sec.get("items", []):
+        yield it
+        yield from it.get("children", [])
+    for r in sec.get("rows", []):
+        yield {"id": r["id"], "text": " | ".join(r["cells"])}
+
+
+def _ids(board: dict) -> set[str]:
+    return {it["id"] for s in board.get("sections", []) for it in _all_items(s)}
+
+
+# --------------------------------------------------------------------------
+# diff
+# --------------------------------------------------------------------------
+def _flat(board: dict) -> dict[str, dict]:
+    out = {}
+    for s in board.get("sections", []):
+        out[f"section:{s['id']}"] = {"title": s["title"], "kind": s["kind"]}
+        for it in s.get("items", []):
+            out[f"item:{s['id']}:{it['id']}"] = {k: v for k, v in it.items() if k != "children"}
+            for c in it.get("children", []):
+                out[f"item:{s['id']}:{c['id']}"] = c
+        for r in s.get("rows", []):
+            out[f"item:{s['id']}:{r['id']}"] = r
+        if s.get("links"):
+            out[f"links:{s['id']}"] = {"links": s["links"]}
+        if s.get("columns"):
+            out[f"columns:{s['id']}"] = {"columns": s["columns"]}
+    return out
+
+
+def diff(old: dict, new: dict) -> dict:
+    a, b = _flat(old), _flat(new)
+    added = [k for k in b if k not in a]
+    removed = [k for k in a if k not in b]
+    changed = [k for k in b if k in a and a[k] != b[k]]
+    status = [k for k in changed if a[k].get("status") != b[k].get("status")]
+    return {"added": added, "removed": removed, "changed": changed, "status": status}
+
+
+def describe_diff(old: dict, new: dict, d: dict) -> list[str]:
+    """Human-readable change log lines (used in Obsidian and the viewer)."""
+    a, b = _flat(old), _flat(new)
+    lines = []
+    for k in d["added"]:
+        if k.startswith("section:"):
+            lines.append(f"new zone **{b[k]['title']}**")
+        elif k.startswith("item:"):
+            lines.append(f"added “{b[k].get('text') or ' | '.join(b[k].get('cells', []))}”")
+    for k in d["changed"]:
+        if not k.startswith("item:"):
+            continue
+        t = b[k].get("text") or " | ".join(b[k].get("cells", []))
+        if k in d["status"]:
+            lines.append(f"{b[k].get('status', 'reopened')}: “{t}”")
+        elif a[k].get("text") != b[k].get("text"):
+            lines.append(f"reworded “{a[k].get('text')}” → “{t}”")
+        else:
+            lines.append(f"updated “{t}”")
+    for k in d["removed"]:
+        if k.startswith("item:"):
+            lines.append(f"removed “{a[k].get('text') or ' | '.join(a[k].get('cells', []))}”")
+        elif k.startswith("section:"):
+            lines.append(f"removed zone **{a[k]['title']}**")
+    return lines
+
+
+# --------------------------------------------------------------------------
+# history
+# --------------------------------------------------------------------------
 @dataclass
 class Step:
     index: int
     ts: float
     summary: str
-    transcript: list[dict]            # utterances that produced this step
-    ops: list[dict]                   # ops actually applied
-    focus: str | None
-    nodes: list[dict]
-    edges: list[dict]
-
-
-def slugify(text: str) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    return s[:48] or "node"
+    transcript: list[dict]
+    board: dict
+    diff: dict
+    changes: list[str]
+    layout: dict
 
 
 @dataclass
 class Board:
-    nodes: dict[str, Node] = field(default_factory=dict)
-    edges: list[Edge] = field(default_factory=list)
+    current: dict = field(default_factory=empty_board)
     history: list[Step] = field(default_factory=list)
-    focus: str | None = None
 
-    # ------------------------------------------------------------------ ops
-    def apply(self, ops: list[dict], *, summary: str = "", transcript: list[dict] | None = None) -> Step:
-        """Validate + apply ops, record a new history step and return it."""
-        step_idx = len(self.history)
-        applied: list[dict] = []
-        alias: dict[str, str] = {}  # agent-chosen id -> real id
+    def commit(self, raw: dict, *, summary: str = "", transcript: list[dict] | None = None) -> Step:
+        from .layout import layout_board
 
-        def resolve(ref: str | None) -> str | None:
-            if not ref:
-                return None
-            ref = alias.get(ref, ref)
-            if ref in self.nodes:
-                return ref
-            slug = slugify(ref)
-            if slug in self.nodes:
-                return slug
-            for n in self.nodes.values():  # allow referencing by label
-                if n.label.lower() == str(ref).lower():
-                    return n.id
-            return None
-
-        for raw in ops or []:
-            if not isinstance(raw, dict):
-                continue
-            op = raw.get("op")
-            if op == "add_node":
-                label = str(raw.get("label") or "").strip()
-                if not label:
-                    continue
-                existing = resolve(raw.get("id")) or resolve(label)
-                if existing:  # dedupe: treat as update
-                    alias[str(raw.get("id") or label)] = existing
-                    n = self.nodes[existing]
-                    if raw.get("detail"):
-                        n.detail = str(raw["detail"])
-                        n.updated = step_idx
-                    parent = resolve(raw.get("parent"))
-                    if parent and parent != existing:
-                        self._link(parent, existing, raw.get("relation", "expands"), step_idx, applied)
-                    continue
-                nid = self._unique_id(str(raw.get("id") or label))
-                alias[str(raw.get("id") or label)] = nid
-                kind = raw.get("kind") if raw.get("kind") in KINDS else "idea"
-                parent = resolve(raw.get("parent"))
-                node = Node(id=nid, label=label[:80], kind=kind, speaker=raw.get("speaker"),
-                            detail=str(raw.get("detail") or ""), born=step_idx, updated=step_idx)
-                node.x, node.y = self._place(parent)
-                self.nodes[nid] = node
-                applied.append({"op": "add_node", "id": nid, "label": node.label, "kind": kind,
-                                "parent": parent, "speaker": node.speaker})
-                if parent:
-                    self._link(parent, nid, raw.get("relation", "expands"), step_idx, applied)
-            elif op == "link":
-                a, b = resolve(raw.get("src")), resolve(raw.get("dst"))
-                if a and b and a != b:
-                    self._link(a, b, raw.get("relation", "relates"), step_idx, applied)
-            elif op == "update_node":
-                nid = resolve(raw.get("id"))
-                if not nid:
-                    continue
-                n = self.nodes[nid]
-                changed = {}
-                if raw.get("label"):
-                    n.label = changed["label"] = str(raw["label"])[:80]
-                if raw.get("kind") in KINDS:
-                    n.kind = changed["kind"] = raw["kind"]
-                if raw.get("detail"):
-                    n.detail = changed["detail"] = str(raw["detail"])
-                if changed:
-                    n.updated = step_idx
-                    applied.append({"op": "update_node", "id": nid, **changed})
-            elif op == "focus":
-                nid = resolve(raw.get("id"))
-                if nid:
-                    self.focus = nid
-                    applied.append({"op": "focus", "id": nid})
-
-        if not any(a["op"] == "focus" for a in applied):
-            added = [a["id"] for a in applied if a["op"] == "add_node"]
-            if added:
-                self.focus = added[-1]
-
-        step = Step(
-            index=step_idx,
-            ts=time.time(),
-            summary=summary,
-            transcript=transcript or [],
-            ops=applied,
-            focus=self.focus,
-            nodes=[asdict(n) for n in self.nodes.values()],
-            edges=[asdict(e) for e in self.edges],
-        )
+        new = normalize(raw, self.current)
+        d = diff(self.current, new)
+        step = Step(index=len(self.history), ts=time.time(), summary=summary, transcript=transcript or [],
+                    board=new, diff=d, changes=describe_diff(self.current, new, d), layout=layout_board(new))
+        self.current = new
         self.history.append(step)
         return step
 
-    def _link(self, a: str, b: str, relation: str | None, step_idx: int, applied: list[dict]) -> None:
-        rel = relation if relation in RELATIONS else "relates"
-        if any(e.src == a and e.dst == b for e in self.edges):
-            return
-        self.edges.append(Edge(a, b, rel, step_idx))
-        applied.append({"op": "link", "src": a, "dst": b, "relation": rel})
+    @property
+    def changed(self) -> bool:
+        return bool(self.history) and any(self.history[-1].diff.values())
 
-    def _unique_id(self, base: str) -> str:
-        nid = slugify(base)
-        i = 2
-        while nid in self.nodes:
-            nid = f"{slugify(base)}-{i}"
-            i += 1
-        return nid
-
-    # --------------------------------------------------------------- layout
-    # Sticky notes are ~3.4 x 1.3 board units; keep that much room around each.
-    NOTE_W, NOTE_H = 4.0, 2.0
-
-    def _place(self, parent: str | None) -> tuple[float, float]:
-        """Pick a stable position for a new node.
-
-        Positions never change once assigned so the board reads like a real
-        whiteboard: things stay where they were written. Children orbit their
-        parent (biased away from the centre); roots go on an outward spiral.
-        """
-        pts = [(n.x, n.y) for n in self.nodes.values()]
-
-        def clearance(p):  # >= 1.0 means no overlap with any existing note
-            return min((max(abs(p[0] - q[0]) / self.NOTE_W, abs(p[1] - q[1]) / self.NOTE_H) for q in pts),
-                       default=1e9)
-
-        if not self.nodes:
-            return (0.0, 0.0)
-        if parent:
-            px, py = self.nodes[parent].x, self.nodes[parent].y
-            base = math.atan2(py, px) if (px or py) else math.pi / 2
-            for r in (1.0, 1.4, 1.9, 2.5, 3.2):
-                best, best_score = None, -1e9
-                for k in range(24):
-                    off = (k + 1) // 2 * (math.pi / 12) * (1 if k % 2 else -1)
-                    ang = base + off
-                    cand = (px + r * self.NOTE_W * math.cos(ang), py + r * self.NOTE_H * 1.1 * math.sin(ang))
-                    score = min(clearance(cand), 1.3) - abs(off) * 0.05
-                    if score > best_score:
-                        best, best_score = cand, score
-                if clearance(best) >= 1.0:
-                    return best
-            return best
-        i = 1
-        while True:
-            ang = i * 2.399963  # golden angle
-            r = 1.6 * math.sqrt(i)
-            cand = (r * self.NOTE_W * math.cos(ang), r * self.NOTE_H * 1.2 * math.sin(ang))
-            if clearance(cand) >= 1.4 or i > 400:
-                return cand
-            i += 1
-
-    # ------------------------------------------------------------- summaries
-    def outline(self, max_nodes: int = 60) -> str:
-        """Compact textual view of the board, fed back to the agent as context."""
-        if not self.nodes:
-            return "(board is empty)"
-        lines = []
-        for n in list(self.nodes.values())[-max_nodes:]:
-            lines.append(f"- [{n.id}] ({n.kind}) {n.label}" + (f" — {n.speaker}" if n.speaker else ""))
-        for e in self.edges[-max_nodes:]:
-            lines.append(f"  {e.src} --{e.relation}--> {e.dst}")
-        if self.focus:
-            lines.append(f"current focus: {self.focus}")
-        return "\n".join(lines)
-
-    # ----------------------------------------------------------- persistence
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"focus": self.focus, "history": [asdict(s) for s in self.history]}, indent=1))
+        tmp.write_text(json.dumps({"version": 2, "history": [asdict(s) for s in self.history]}))
         tmp.replace(path)
 
     @classmethod
     def load(cls, path: Path) -> "Board":
         data = json.loads(path.read_text())
         b = cls()
-        b.history = [Step(**s) for s in data.get("history", [])]
+        if data.get("version") != 2:
+            raise ValueError(f"{path} was written by an older notetaker; start a new session")
+        b.history = [Step(**s) for s in data["history"]]
         if b.history:
-            last = b.history[-1]
-            b.nodes = {n["id"]: Node(**n) for n in last.nodes}
-            b.edges = [Edge(**e) for e in last.edges]
-            b.focus = last.focus
+            b.current = copy.deepcopy(b.history[-1].board)
         return b
-
-    def snapshot(self, index: int) -> Step:
-        return copy.deepcopy(self.history[index])

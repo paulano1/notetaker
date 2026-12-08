@@ -1,12 +1,13 @@
-"""Agent backends: turn a chunk of conversation into board ops.
+"""Agent backends: keep the whiteboard the way a great facilitator would.
 
 The point of this project is to reuse agents you *already* have on your
 machine instead of shipping a model. Each backend is just a command line that
 receives a prompt (on stdin or as an argument) and prints text containing one
-JSON object. Built-in presets cover Claude Code, Codex, Gemini CLI and Ollama;
-anything else can be configured with a command template.
+JSON object: the revised board. Presets cover Claude Code, Codex, Gemini CLI
+and Ollama; anything else works through a command template.
 
-`heuristic` needs nothing installed and is used for tests / offline demos.
+`heuristic` needs nothing installed. It sorts sentences into zones by keyword
+and exists for tests and offline demos, not for real meetings.
 """
 
 from __future__ import annotations
@@ -18,32 +19,67 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
-from .board import KINDS, RELATIONS
+PROMPT = """You are the facilitator keeping the whiteboard during a live conversation. You stand at the board
+while people talk and keep it the way an excellent, very organised facilitator would. Someone who walks in
+halfway should understand in 30 seconds what this is about, what has been settled, what is still open, and
+who is doing what.
 
-PROMPT = """You are the scribe for a live whiteboard. Two or more people are talking through ideas.
-Read the NEW TRANSCRIPT and update the idea board. Capture ideas, questions, decisions, action items and risks,
-and how they connect. Be terse: labels are at most 6 words, written like whiteboard sticky notes.
-Reuse existing node ids when the conversation returns to something already on the board; do not duplicate.
-Skip small talk. If nothing new was said, return empty ops.
+How a great board is kept:
+- A clear TITLE that names what the discussion is actually about (rename it as that becomes clearer), and a
+  SUBTITLE with who is talking and the purpose.
+- A few labelled ZONES, not a pile of notes. Pick zones that fit THIS conversation, e.g. "Goal", "How it
+  works", "Options", "Open questions", "Decisions", "Next steps", "Risks", "Parking lot". Usually 3–7.
+- Choose the zone's SHAPE to match the content:
+    text      – one or two sentences, e.g. the goal or problem statement
+    list      – grouped points; use children for sub-points under a parent point
+    checklist – next steps / action items, each with an owner when known
+    flow      – when someone describes a process, pipeline, architecture or sequence: boxes + arrows
+    table     – when options are compared along some criteria (columns = criteria)
+- Write like a whiteboard, not a transcript: 2–8 words per item, noun phrases, no filler, no "Ana said".
+  Paraphrase and compress. Never copy sentences verbatim.
+- EDIT, don't just append: merge duplicates, tighten wording, move things to the right zone, and promote
+  points as the talk moves on. When a question gets answered, set status "answered" and put the answer in
+  "note". When something is agreed, mark it "decided" (and list it in Decisions). When an idea is dropped
+  or overruled, keep it but set status "rejected" so the board shows it was considered. When an action is
+  reported finished, set "done".
+- Keep zone names truthful: "Open questions" holds only questions that are still open. Once answered,
+  either delete the question (if the answer now lives in Decisions) or keep it with status "answered".
+  Don't repeat the same point in several zones.
+- Keep it scannable: at most ~10 items per zone; fold detail into children or notes.
+- Keep existing ids for things that are still on the board, and keep zone order stable unless reorganising
+  clearly helps. New ids are short kebab-case.
+- Ignore small talk. If nothing board-worthy was said, return the board unchanged.
 
-Reply with ONLY one JSON object, no prose, no code fences:
+Return ONLY one JSON object (no prose, no code fences) with this shape:
 {{
-  "summary": "one sentence describing what just happened in the conversation",
-  "notes": "markdown bullet points worth keeping in the meeting notes (may be empty)",
-  "ops": [
-    {{"op": "add_node", "id": "short-kebab-id", "label": "Sticky note text", "kind": "<{kinds}>",
-      "speaker": "who said it or null", "parent": "existing-or-new-id or null", "relation": "<{relations}>",
-      "detail": "one optional sentence of context"}},
-    {{"op": "link", "src": "id", "dst": "id", "relation": "<{relations}>"}},
-    {{"op": "update_node", "id": "id", "label": "new text", "kind": "decision"}},
-    {{"op": "focus", "id": "id the conversation is currently on"}}
-  ]
+  "summary": "one sentence: what just happened in the conversation",
+  "notes": "markdown worth adding to the meeting notes for this moment (may be empty)",
+  "board": {{
+    "title": "...", "subtitle": "...",
+    "sections": [
+      {{"id": "goal", "title": "Goal", "kind": "text", "items": [{{"id": "g", "text": "..."}}]}},
+      {{"id": "ideas", "title": "...", "kind": "list", "items": [
+          {{"id": "...", "text": "...", "type": "idea|question|risk|fact|decision",
+           "status": "open|answered|decided|rejected", "note": "optional short answer/reason",
+           "children": [{{"id": "...", "text": "..."}}]}}]}},
+      {{"id": "next", "title": "Next steps", "kind": "checklist", "items": [
+          {{"id": "...", "text": "...", "owner": "Name", "status": "open|done"}}]}},
+      {{"id": "pipeline", "title": "...", "kind": "flow",
+       "items": [{{"id": "a", "text": "..."}}, {{"id": "b", "text": "..."}}],
+       "links": [["a", "b", "optional label"]]}},
+      {{"id": "options", "title": "...", "kind": "table", "columns": ["Option", "Pros", "Cons"],
+       "rows": [{{"id": "...", "cells": ["...", "...", "..."], "status": "decided|rejected|open"}}]}}
+    ]
+  }}
 }}
 
-CURRENT BOARD:
+CURRENT BOARD (JSON):
 {board}
 
-NEW TRANSCRIPT:
+EARLIER CONVERSATION (context only, already reflected on the board):
+{context}
+
+NEW CONVERSATION (update the board for this):
 {transcript}
 """
 
@@ -58,20 +94,25 @@ PRESETS: dict[str, tuple[str, bool]] = {
 
 @dataclass
 class AgentResult:
-    summary: str
-    notes: str
-    ops: list[dict]
+    board: dict
+    summary: str = ""
+    notes: str = ""
     raw: str = ""
 
 
-def build_prompt(board_outline: str, transcript: list[dict]) -> str:
-    lines = "\n".join(f"{u.get('speaker') or '?'}: {u['text']}" for u in transcript)
-    return PROMPT.format(kinds="|".join(KINDS), relations="|".join(RELATIONS), board=board_outline, transcript=lines)
+def _lines(utts: list[dict]) -> str:
+    return "\n".join(f"{u.get('speaker') or '?'}: {u['text']}" for u in utts) or "(none)"
+
+
+def build_prompt(board: dict, transcript: list[dict], context: list[dict] | None = None) -> str:
+    return PROMPT.format(board=json.dumps(board, ensure_ascii=False), context=_lines(context or []),
+                         transcript=_lines(transcript))
 
 
 def extract_json(text: str) -> dict:
-    """Pull the first well-formed JSON object out of arbitrary model output."""
+    """Pull the largest well-formed JSON object out of arbitrary model output."""
     text = re.sub(r"```(?:json)?", "", text)
+    best = None
     start = text.find("{")
     while start != -1:
         depth, in_str, esc = 0, False, False
@@ -93,103 +134,112 @@ def extract_json(text: str) -> dict:
                 if depth == 0:
                     try:
                         obj = json.loads(text[start:i + 1])
-                        if isinstance(obj, dict):
-                            return obj
+                        if isinstance(obj, dict) and (best is None or i + 1 - start > best[0]):
+                            best = (i + 1 - start, obj)
                     except json.JSONDecodeError:
                         pass
                     break
         start = text.find("{", start + 1)
-    raise ValueError("no JSON object in agent output")
+    if best is None:
+        raise ValueError("no JSON object in agent output")
+    return best[1]
+
+
+def parse_result(text: str) -> AgentResult:
+    data = extract_json(text)
+    board = data.get("board") if isinstance(data.get("board"), dict) else (data if "sections" in data else None)
+    if board is None:
+        raise ValueError("agent output has no 'board'")
+    return AgentResult(board, str(data.get("summary") or ""), str(data.get("notes") or ""), text)
 
 
 class Agent:
     name = "agent"
 
-    def run(self, board_outline: str, transcript: list[dict]) -> AgentResult:
+    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None) -> AgentResult:
         raise NotImplementedError
 
 
 class CommandAgent(Agent):
-    def __init__(self, command: str, stdin: bool = True, model: str = "llama3.1", timeout: float = 180.0, name: str = "command"):
+    def __init__(self, command: str, stdin: bool = True, model: str = "llama3.1", timeout: float = 240.0,
+                 name: str = "command"):
         self.command, self.stdin, self.model, self.timeout, self.name = command, stdin, model, timeout, name
 
     def available(self) -> bool:
         return shutil.which(shlex.split(self.command)[0]) is not None
 
-    def run(self, board_outline: str, transcript: list[dict]) -> AgentResult:
-        prompt = build_prompt(board_outline, transcript)
+    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None) -> AgentResult:
+        prompt = build_prompt(board, transcript, context)
         argv = [a.replace("{model}", self.model) for a in shlex.split(self.command)]
         argv = [prompt if a == "{prompt}" else a for a in argv]
-        proc = subprocess.run(
-            argv,
-            input=prompt if self.stdin else None,
-            capture_output=True,
-            text=True,
-            timeout=self.timeout,
-        )
+        proc = subprocess.run(argv, input=prompt if self.stdin else None, capture_output=True, text=True,
+                              timeout=self.timeout)
         if proc.returncode != 0:
             raise RuntimeError(f"{self.name} exited {proc.returncode}: {proc.stderr.strip()[:400]}")
-        data = extract_json(proc.stdout)
-        ops = data.get("ops") if isinstance(data.get("ops"), list) else []
-        return AgentResult(str(data.get("summary") or ""), str(data.get("notes") or ""), ops, proc.stdout)
+        return parse_result(proc.stdout)
 
 
 class HeuristicAgent(Agent):
-    """Keyword-based fallback. Crude, but deterministic and dependency-free."""
+    """Keyword sorter: puts each sentence in a standard zone. Offline fallback only."""
 
     name = "heuristic"
     CUES = [
-        (re.compile(r"\b(let'?s|we will|we'll|decided|agree[d]?|go with)\b", re.I), "decision"),
-        (re.compile(r"\?\s*$|\b(how|what|why|should we|could we)\b", re.I), "question"),
-        (re.compile(r"\b(todo|need to|i'?ll|action|follow up|next step)\b", re.I), "action"),
-        (re.compile(r"\b(risk|concern|worry|problem|but what if)\b", re.I), "risk"),
-        (re.compile(r"\b(what if|idea|maybe|we could|how about|imagine)\b", re.I), "idea"),
+        (re.compile(r"\b(decided|agree[d]?|let'?s go with|we'?ll go with|settled)\b", re.I), "decisions"),
+        (re.compile(r"\b(i'?ll|todo|need to|action|follow up|next step|will (?:do|write|build|send))\b", re.I), "next"),
+        (re.compile(r"\b(risk|concern|worry|problem)\b", re.I), "risks"),
+        (re.compile(r"\?\s*$|^(how|what|why|should|could|can|do|does|is|are)\b", re.I), "questions"),
     ]
-    STOP = set("a an the to of and or but we i you it is are be this that so just like really maybe could would should "
-               "let's lets what if how about idea need will i'll we'll can do with for on in at as about think".split())
+    ZONES = {"ideas": ("Ideas", "list"), "questions": ("Open questions", "list"), "decisions": ("Decisions", "list"),
+             "next": ("Next steps", "checklist"), "risks": ("Risks", "list")}
+    TYPES = {"ideas": "idea", "questions": "question", "decisions": "decision", "risks": "risk"}
+    FILLER = re.compile(r"^(so|well|ok(ay)?|and|but|i think|maybe|we should|we could|what if|how about|"
+                        r"let'?s go with|let'?s|i'?ll|one (risk|concern) is( that)?|i worry about|we decided( that)?)\s+",
+                        re.I)
 
-    def __init__(self) -> None:
-        self.last_by_kind: dict[str, str] = {}
-
-    def run(self, board_outline: str, transcript: list[dict]) -> AgentResult:
-        ops: list[dict] = []
-        summaries = []
-        topic = self.last_by_kind.get("topic")
+    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None) -> AgentResult:
+        b = json.loads(json.dumps(board))
+        secs = {s["id"]: s for s in b.get("sections", [])}
+        if not b.get("sections") and transcript:
+            b["title"] = self._short(transcript[0]["text"], 8)
+        speakers = {u.get("speaker") for u in (context or []) + transcript if u.get("speaker")}
+        if speakers:
+            b["subtitle"] = " · ".join(sorted(speakers))
+        added = []
         for u in transcript:
             text = u["text"].strip()
             if len(text.split()) < 4:
                 continue
-            kind = next((k for rx, k in self.CUES if rx.search(text)), None)
-            if kind is None:
-                if topic is None:
-                    kind = "topic"
-                else:
-                    continue
-            label = self._label(text)
-            nid = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
-            parent = topic if kind != "topic" else None
-            if kind in ("question", "risk") and self.last_by_kind.get("idea"):
-                parent = self.last_by_kind["idea"]
-            if kind == "decision" and self.last_by_kind.get("question"):
-                parent = self.last_by_kind["question"]
-            rel = {"decision": "answers", "risk": "contradicts", "question": "expands"}.get(kind, "expands")
-            ops.append({"op": "add_node", "id": nid, "label": label, "kind": kind, "speaker": u.get("speaker"),
-                        "parent": parent, "relation": rel, "detail": text})
-            self.last_by_kind[kind] = nid
-            if kind == "topic":
-                topic = nid
-            summaries.append(f"{u.get('speaker') or 'Someone'} raised {kind} '{label}'")
-        notes = "\n".join(f"- {s}" for s in summaries)
-        return AgentResult("; ".join(summaries)[:200], notes, ops)
+            zone = next((z for rx, z in self.CUES if rx.search(text)), "ideas")
+            if zone not in secs:
+                title, kind = self.ZONES[zone]
+                secs[zone] = {"id": zone, "title": title, "kind": kind, "items": []}
+                b.setdefault("sections", []).append(secs[zone])
+            item = {"text": self._short(text)}
+            if zone in self.TYPES:
+                item["type"] = self.TYPES[zone]
+            if zone == "next" and u.get("speaker"):
+                item["owner"] = u["speaker"]
+            if zone == "decisions":
+                item["status"] = "decided"
+                q = next((i for i in secs.get("questions", {}).get("items", []) if i.get("status") != "answered"), None)
+                if q:
+                    q["status"], q["note"] = "answered", item["text"]
+            secs[zone]["items"].append(item)
+            added.append(item["text"])
+        order = ["ideas", "questions", "decisions", "risks", "next"]
+        b["sections"] = sorted(b.get("sections", []), key=lambda s: order.index(s["id"]) if s["id"] in order else 99)
+        return AgentResult(b, "; ".join(added)[:200], "\n".join(f"- {a}" for a in added))
 
-    def _label(self, text: str) -> str:
-        words = re.findall(r"[A-Za-z0-9'][A-Za-z0-9'\-]*", text)
-        keep = [w for w in words if w.lower() not in self.STOP]
-        label = " ".join((keep or words)[:5])
-        return label[:1].upper() + label[1:]
+    def _short(self, text: str, n: int = 9) -> str:
+        t = text.strip().rstrip(".!")
+        for _ in range(3):
+            t = self.FILLER.sub("", t)
+        words = t.split()
+        t = " ".join(words[:n]) + ("…" if len(words) > n else "")
+        return t[:1].upper() + t[1:]
 
 
-def make_agent(name: str, command: str | None = None, model: str = "llama3.1", timeout: float = 180.0) -> Agent:
+def make_agent(name: str, command: str | None = None, model: str = "llama3.1", timeout: float = 240.0) -> Agent:
     if name == "heuristic":
         return HeuristicAgent()
     if command:
@@ -198,7 +248,7 @@ def make_agent(name: str, command: str | None = None, model: str = "llama3.1", t
         cmd, stdin = PRESETS[name]
         return CommandAgent(cmd, stdin=stdin, model=model, timeout=timeout, name=name)
     if name == "auto":
-        for preset in ("claude", "codex", "gemini", "ollama"):
+        for preset in PRESETS:
             a = make_agent(preset, model=model, timeout=timeout)
             if isinstance(a, CommandAgent) and a.available():
                 return a
