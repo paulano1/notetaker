@@ -27,4 +27,4 @@ build-backend = "setuptools.build_meta"
 include = ["notetaker*"]
 
 [tool.setuptools.package-data]
-notetaker = ["viewer/*", "remote_app/*"]
+notetaker = ["viewer/*", "remote_app/*", "menubar-icon*.png"]

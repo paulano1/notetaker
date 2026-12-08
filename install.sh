@@ -40,6 +40,7 @@ die() { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 if [ "$UNINSTALL" = 1 ]; then
   launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
   pkill -f "notetaker menubar" 2>/dev/null || true
+pkill -f "notetaker-python" 2>/dev/null || true
   rm -rf "$APP" "$PLIST" "$VENV" "$HOME/.local/bin/notetaker"
   say "Removed. Sessions and config are still in $HOME_DIR"
   exit 0
@@ -128,10 +129,21 @@ cat > "$APP/Contents/Info.plist" <<PLISTEOF
   <key>NSMicrophoneUsageDescription</key><string>Notetaker transcribes your conversation locally to keep the whiteboard.</string>
 </dict></plist>
 PLISTEOF
+# Run a copy of the interpreter from inside the bundle: macOS then knows the process as Notetaker (its own
+# name, icon, microphone permission and menu-bar entry) instead of the generic "Python".
+PYAPP="$("$VENV/bin/python" -c 'import os,sys; print(os.path.join(sys.base_prefix, "Resources/Python.app/Contents/MacOS/Python"))')"
+SITE="$("$VENV/bin/python" -c 'import site; print(site.getsitepackages()[0])')"
+if [ -x "$PYAPP" ]; then
+  cp "$PYAPP" "$APP/Contents/MacOS/notetaker-python"
+  RUN="\"$APP/Contents/MacOS/notetaker-python\" -c 'import site,sys,runpy; site.addsitedir(\"$SITE\"); sys.argv=[\"notetaker\",\"menubar\"]; runpy.run_module(\"notetaker\", run_name=\"__main__\")'"
+else
+  RUN="\"$VENV/bin/python\" -m notetaker menubar"
+fi
 cat > "$APP/Contents/MacOS/Notetaker" <<SHEOF
 #!/bin/bash
 export PATH="$LOGIN_PATH"
-exec "$VENV/bin/python" -m notetaker menubar >> "$HOME_DIR/logs/menubar.log" 2>&1
+export NOTETAKER_PYTHON="$VENV/bin/python"
+exec $RUN >> "$HOME_DIR/logs/menubar.log" 2>&1
 SHEOF
 chmod +x "$APP/Contents/MacOS/Notetaker"
 # app icon from assets/logo-512.png
@@ -142,7 +154,7 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Notetaker.icns" 2>/dev/null || warn "could not build the app icon"
 # ad-hoc signature: gives the bundle a stable identity so macOS can grant it microphone access
-codesign --force --sign - "$APP" >/dev/null 2>&1 || warn "could not sign $APP (microphone permission may not stick)"
+codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || warn "could not sign $APP (microphone permission may not stick)"
 mkdir -p "$HOME_DIR/logs"
 
 if [ "$LOGIN" = 1 ]; then
@@ -166,5 +178,6 @@ say "Checking"
 PATH="$LOGIN_PATH" "$VENV/bin/notetaker" agents || true
 [ "$AUDIO" = 1 ] && { "$VENV/bin/notetaker" mics || true; }
 pkill -f "notetaker menubar" 2>/dev/null || true
+pkill -f "notetaker-python" 2>/dev/null || true
 open "$APP"
-say "Done. Look for ✎ in the menu bar. CLI: ~/.local/bin/notetaker (config: $HOME_DIR/config.json)"
+say "Done. Look for the Notetaker icon in the menu bar. CLI: ~/.local/bin/notetaker (config: $HOME_DIR/config.json)"

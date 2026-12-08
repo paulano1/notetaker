@@ -21,7 +21,10 @@ from pathlib import Path
 
 from . import config as user_config
 
-IDLE, LIVE, BUSY = "✎", "◉ ✎", "… ✎"
+IDLE, LIVE, BUSY = "", "●", "…"   # shown next to the icon
+# the venv interpreter (the app bundle runs its own copy of Python so macOS knows it as "Notetaker")
+PY = os.environ.get("NOTETAKER_PYTHON") or sys.executable
+ICON = str(Path(__file__).with_name("menubar-icon.png"))
 
 
 def _sessions(root: Path) -> list[Path]:
@@ -83,7 +86,7 @@ def main() -> None:
 
     class App(rumps.App):
         def __init__(self) -> None:
-            super().__init__("Notetaker", title=IDLE, quit_button=None)
+            super().__init__("Notetaker", title=IDLE, icon=ICON, template=True, quit_button=None)
             self.cfg = user_config.load()
             if self.cfg.get("path"):
                 os.environ["PATH"] = self.cfg["path"]
@@ -128,7 +131,7 @@ def main() -> None:
             fh = open(self.home / "logs" / log, "a")
             fh.write(f"\n--- {time.ctime()} notetaker {' '.join(args)}\n")
             fh.flush()
-            return subprocess.Popen([sys.executable, "-m", "notetaker", *args], stdout=fh, stderr=subprocess.STDOUT,
+            return subprocess.Popen([PY, "-m", "notetaker", *args], stdout=fh, stderr=subprocess.STDOUT,
                                     start_new_session=True)
 
         def url(self, port: int) -> str:
@@ -183,9 +186,23 @@ def main() -> None:
                                                      callback=lambda _s, k=dev_id, nm=d["name"]: self.revoke(k, nm)))
 
         # ---------------------------------------------------------- phone remote
+        def _external_hub(self) -> bool:
+            """A hub this app didn't start (the background service, or a terminal) is already answering."""
+            import urllib.request
+            try:
+                port = user_config.load()["remote"]["port"]
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1) as r:
+                    return r.status == 200
+            except Exception:
+                return False
+
         def toggle_hub(self, _=None) -> None:
             if self.hub and self.hub.poll() is None:
                 self.hub.send_signal(signal.SIGINT)
+                return
+            if self._external_hub():
+                _notify("Notetaker", "Phone hub is already running",
+                        "It runs as a background service (`notetaker service status`).")
                 return
             self.cfg = user_config.load()
             self.hub = self.notetaker("remote", log="remote.log")
@@ -194,7 +211,7 @@ def main() -> None:
                     f"Devices connect at {r['url']}" if r.get("url") else "Only this Mac can reach it until you set up Tailscale")
 
         def _hub_running(self) -> bool:
-            if self.hub and self.hub.poll() is None:
+            if (self.hub and self.hub.poll() is None) or self._external_hub():
                 return True
             _front()
             if rumps.alert("The phone hub isn't running", "Start it now?", ok="Start", cancel="Cancel") == 1:
@@ -217,7 +234,7 @@ def main() -> None:
             if not self._hub_running():
                 return
             png = self.home / "remote" / "pair-qr.png"
-            p = subprocess.run([sys.executable, "-m", "notetaker", "remote", "pair", "--png", str(png)],
+            p = subprocess.run([PY, "-m", "notetaker", "remote", "pair", "--png", str(png)],
                                capture_output=True, text=True, timeout=30)
             link = next((ln.strip() for ln in p.stdout.splitlines() if "#hub=" in ln), "")
             if p.returncode != 0 or not link:
@@ -243,7 +260,7 @@ def main() -> None:
                 self.refresh_devices()
 
         def setup_tailscale(self, _=None) -> bool:
-            p = subprocess.run([sys.executable, "-m", "notetaker", "remote", "setup", "tailscale", "--only-me"],
+            p = subprocess.run([PY, "-m", "notetaker", "remote", "setup", "tailscale", "--only-me"],
                                capture_output=True, text=True, timeout=60)
             _front()
             if p.returncode != 0:
@@ -293,7 +310,7 @@ def main() -> None:
         def mics_ok(self) -> bool:
             """Check for a microphone before asking anything (a fresh process sees newly plugged-in devices)."""
             try:
-                p = subprocess.run([sys.executable, "-m", "notetaker", "mics", "--json"], capture_output=True,
+                p = subprocess.run([PY, "-m", "notetaker", "mics", "--json"], capture_output=True,
                                    text=True, timeout=20)
                 devices = json.loads(p.stdout or "null")
             except (subprocess.TimeoutExpired, ValueError):
