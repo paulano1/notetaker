@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 
-HOME = Path(os.environ.get("NOTETAKER_HOME", Path.home() / ".notetaker"))
+HOME = Path(os.environ.get("NOTETAKER_HOME", Path.home() / ".notetaker")).expanduser()
 
 DEFAULTS = {
     "agent": "auto",            # claude | codex | gemini | ollama | heuristic | auto
@@ -28,7 +28,8 @@ DEFAULTS = {
     "batch": 4,
     "batch_seconds": 20,
     "path": None,               # PATH to use when launched from the menu bar (Finder gives a minimal one)
-    "agents": {},               # extra harnesses: {"devin": {"cmd": "devin -p {prompt}"}} (see agents.harnesses)
+    "agents": {},
+    "storage": {"s3": {"bucket": None, "prefix": "notetaker/", "endpoint_url": None, "region": None}},               # extra harnesses: {"devin": {"cmd": "devin -p {prompt}"}} (see agents.harnesses)
     # ---- phone remote (notetaker remote): registered devices drive the Mac over a private network
     "remote": {
         "network": None,         # "tailscale" | "custom" (set by `notetaker remote setup ...`)
@@ -57,7 +58,9 @@ def load() -> dict:
     if p.exists():
         try:
             data = json.loads(p.read_text())
-            cfg.update({k: v for k, v in data.items() if v is not None and k != "remote"})
+            cfg.update({k: v for k, v in data.items() if v is not None and k not in ("remote", "storage")})
+            s3 = ((data.get("storage") or {}).get("s3") or {})
+            cfg["storage"] = {"s3": {**DEFAULTS["storage"]["s3"], **s3}}
             cfg["remote"] = {**DEFAULTS["remote"], **{k: v for k, v in (data.get("remote") or {}).items()}}
         except json.JSONDecodeError as e:
             raise SystemExit(f"{p} is not valid JSON: {e}")

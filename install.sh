@@ -123,6 +123,7 @@ cat > "$APP/Contents/Info.plist" <<PLISTEOF
   <key>CFBundleVersion</key><string>0.2.0</string>
   <key>CFBundleExecutable</key><string>Notetaker</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>Notetaker</string>
   <key>LSUIElement</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Notetaker transcribes your conversation locally to keep the whiteboard.</string>
 </dict></plist>
@@ -133,6 +134,13 @@ export PATH="$LOGIN_PATH"
 exec "$VENV/bin/python" -m notetaker menubar >> "$HOME_DIR/logs/menubar.log" 2>&1
 SHEOF
 chmod +x "$APP/Contents/MacOS/Notetaker"
+# app icon from assets/logo-512.png
+ICONSET="$(mktemp -d)/Notetaker.iconset"; mkdir -p "$ICONSET"
+for s in 16 32 128 256 512; do
+  sips -z $s $s "$REPO/assets/logo-512.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  d=$((s * 2)); [ $d -le 512 ] && sips -z $d $d "$REPO/assets/logo-512.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Notetaker.icns" 2>/dev/null || warn "could not build the app icon"
 # ad-hoc signature: gives the bundle a stable identity so macOS can grant it microphone access
 codesign --force --sign - "$APP" >/dev/null 2>&1 || warn "could not sign $APP (microphone permission may not stick)"
 mkdir -p "$HOME_DIR/logs"

@@ -13,32 +13,45 @@ from __future__ import annotations
 
 import textwrap
 
-COLS, COL_W, GAP, MARGIN = 3, 6.4, 0.55, 0.7
-PAD = 0.32               # inside a zone
-CHAR = 0.55              # average glyph width, in em
-LH = 1.32                # line height, in em
-S_ITEM, S_HEAD, S_TEXT, S_NOTE, S_BOX = 0.27, 0.36, 0.31, 0.23, 0.24
+COLS, COL_W, GAP, MARGIN = 3, 6.4, 0.5, 0.75
+PAD = 0.36               # inside a zone
+CHAR = 0.53              # average glyph width, in em
+LH = 1.36                # line height, in em
+S_ITEM, S_HEAD, S_TEXT, S_NOTE, S_BOX, S_TITLE, S_SUB = 0.28, 0.30, 0.30, 0.235, 0.25, 0.64, 0.27
 
-INK = "#1f2933"
-MUTED = "#9aa5b1"
-BLUE = "#1a56db"
-GREEN = "#057a55"
-RED = "#c81e1e"
-ORANGE = "#b45309"
-PURPLE = "#6c2bd9"
+# A facilitator's marker set: ink for words, colour only where it carries meaning.
+INK = "#1c2128"
+NOTE = "#5f6670"          # secondary text: answers, reasons, owners
+MUTED = "#9aa1a9"         # dropped / finished
+FAINT = "#e4e1d9"         # hairlines
+BLUE = "#2457d6"          # questions
+GREEN = "#1f7a4d"         # decisions, done
+RED = "#c2412d"           # risks
+AMBER = "#b7791f"         # open actions
 ZONE_FILL = "#ffffff"
-ZONE_STROKE = "#d8dee6"
-BOARD_BG = "#f4f1ea"
+ZONE_STROKE = "#e7e3da"
+BOARD_BG = "#f7f5f0"
+PURPLE = NOTE             # kept for older imports
 
 MARK = {  # item type -> (glyph, colour)
-    "idea": ("•", INK), "fact": ("–", INK), "question": ("?", BLUE), "risk": ("!", ORANGE),
-    "decision": ("✓", GREEN), "action": ("☐", RED),
+    "idea": ("•", MUTED), "fact": ("•", MUTED), "question": ("?", BLUE), "risk": ("!", RED),
+    "decision": ("✓", GREEN), "action": ("•", AMBER),
 }
+ZONE_TONES = [  # (words in a zone title or id, tab colour)
+    (("decision", "decided", "agreed", "outcome", "conclusion"), GREEN),
+    (("risk", "concern", "blocker", "issue", "problem"), RED),
+    (("question", "open", "unknown", "unclear", "parking"), BLUE),
+    (("next", "action", "todo", "to do", "follow", "owner", "task"), AMBER),
+]
 
 
 def wrap(text: str, width: float, size: float) -> list[str]:
     n = max(6, int(width / (size * CHAR)))
     return textwrap.wrap(text, n, break_long_words=True, break_on_hyphens=False) or [""]
+
+
+def text_w(s: str, size: float) -> float:
+    return len(s) * size * CHAR
 
 
 class _Out:
@@ -58,6 +71,14 @@ class _Out:
                            "y2": round(y2, 3), "color": color, "sw": sw, "arrow": arrow, "dash": dash})
 
 
+def zone_tone(sec: dict) -> str:
+    words = f"{sec.get('id', '')} {sec.get('title', '')}".lower()
+    for keys, color in ZONE_TONES:
+        if any(k in words for k in keys):
+            return color
+    return INK
+
+
 # ------------------------------------------------------------------ zones
 def _paragraph(o: _Out, g, x, y, w, text, size, color=INK, strike=False, bold=False, italic=False) -> float:
     lines = wrap(text, w, size)
@@ -65,56 +86,96 @@ def _paragraph(o: _Out, g, x, y, w, text, size, color=INK, strike=False, bold=Fa
         ty = y + i * size * LH
         o.text(g, x, ty, ln, size, color, bold=bold, italic=italic, maxw=w)
         if strike:
-            o.line(g, x - 0.05, ty + size * 0.55, x + min(w, len(ln) * size * CHAR) + 0.05, ty + size * 0.55,
-                   color=MUTED, sw=2)
+            o.line(g, x - 0.03, ty + size * 0.58, x + min(w, text_w(ln, size)) + 0.03, ty + size * 0.58,
+                   color=MUTED, sw=1.3)
     return len(lines) * size * LH
+
+
+def _tail(o: _Out, g, x, y, w, text, size, color, tail, tail_color) -> float:
+    """A paragraph with a quieter tail (an owner) on the same line when it fits."""
+    lines = wrap(text, w, size)
+    for i, ln in enumerate(lines):
+        o.text(g, x, y + i * size * LH, ln, size, color, maxw=w)
+    h = len(lines) * size * LH
+    if tail:
+        tsize = size * 0.86
+        last_w = text_w(lines[-1], size)
+        if last_w + 0.22 + text_w(tail, tsize) <= w:
+            o.text(g, x + last_w + 0.22, y + (len(lines) - 1) * size * LH + (size - tsize) * 0.7, tail, tsize, NOTE,
+                   bold=True)
+        else:
+            o.text(g, x, y + h, tail, tsize, NOTE, bold=True)
+            h += tsize * LH
+    return h
+
+
+def _mark(o: _Out, g, x, y, size, kind: str, color: str) -> None:
+    """Item marker: a dot, a glyph, or a checkbox (empty or ticked)."""
+    if kind == "dot":
+        d = size * 0.26
+        o.rect(g, x + 0.05, y + size * 0.5 - d / 2 + 0.01, d, d, fill=color, stroke=color, sw=0.5, r=d / 2)
+    elif kind in ("box", "done"):
+        b = size * 0.78
+        o.rect(g, x, y + size * 0.16, b, b, fill=GREEN if kind == "done" else "none",
+               stroke=GREEN if kind == "done" else color, sw=1.6, r=0.04)
+        if kind == "done":
+            o.text(g, x + b * 0.14, y + size * 0.1, "✓", size * 0.8, "#ffffff", bold=True)
+    else:
+        o.text(g, x, y, kind, size, color, bold=True)
 
 
 def _item(o: _Out, sid: str, it: dict, x: float, y: float, w: float, checklist: bool, depth: int = 0) -> float:
     g = f"item:{sid}:{it['id']}"
     status = it.get("status")
     typ = it.get("type") or ("action" if checklist else "idea")
-    glyph, color = MARK.get(typ, MARK["idea"])
-    if checklist or typ == "action":
-        glyph, color = ("☑", GREEN) if status == "done" else ("☐", RED)
-    if status == "decided":
-        glyph, color = "✓", GREEN
-    if status == "answered":
-        glyph, color = "✓", BLUE
-    if status == "rejected":
-        glyph, color = "✗", MUTED
     size = S_ITEM if depth == 0 else S_ITEM * 0.9
-    ind = 0.38
-    o.text(g, x, y, glyph, size, color, bold=True)
-    text = it["text"]
-    if it.get("owner"):
-        text += f"  — {it['owner']}"
-    txt_color = MUTED if status == "rejected" else (GREEN if status == "decided" else INK)
-    h = _paragraph(o, g, x + ind, y, w - ind, text, size, txt_color, strike=status in ("rejected", "done"),
-                   bold=status == "decided")
+    ind = 0.4
+    color = INK
+    if checklist or typ == "action":
+        mark, mcolor = ("done", GREEN) if status == "done" else ("box", INK)
+        color = MUTED if status == "done" else INK
+    elif status == "decided" or typ == "decision":
+        mark, mcolor = "✓", GREEN
+    elif status == "answered":
+        mark, mcolor = "✓", BLUE
+    elif status == "rejected":
+        mark, mcolor = "×", MUTED
+        color = MUTED
+    else:
+        glyph, mcolor = MARK.get(typ, MARK["idea"])
+        mark = "dot" if glyph == "•" else glyph
+    if depth:
+        mark, mcolor = ("dot", MUTED) if mark not in ("box", "done") else (mark, mcolor)
+    _mark(o, g, x, y, size, mark, mcolor)
+    if status == "rejected":
+        h = _paragraph(o, g, x + ind, y, w - ind, it["text"], size * 0.92, MUTED, strike=True)
+    else:
+        h = _tail(o, g, x + ind, y, w - ind, it["text"], size, color, it.get("owner") or "", NOTE)
     if it.get("note"):
-        h += _paragraph(o, g, x + ind, y + h, w - ind, "→ " + it["note"], S_NOTE,
-                        BLUE if typ == "question" else PURPLE, italic=True)
-    h += size * 0.35
+        note_color = GREEN if status == "answered" else NOTE
+        h += 0.03 + _paragraph(o, g, x + ind, y + h + 0.03, w - ind, it["note"], S_NOTE, note_color)
+    h += size * 0.5
     for c in it.get("children", []):
-        h += _item(o, sid, c, x + ind, y + h, w - ind, checklist, depth + 1)
+        h += _item(o, sid, c, x + ind, y + h - size * 0.2, w - ind, checklist, depth + 1) - size * 0.2
     return h
 
 
 def _list_zone(o, sec, x, y, w) -> float:
     h = 0.0
-    for it in sec["items"]:
+    items = sorted(sec["items"], key=lambda i: i.get("status") == "rejected")  # dropped ideas sink to the bottom
+    for it in items:
         h += _item(o, sec["id"], it, x, y + h, w, sec["kind"] == "checklist")
-    return h
+    return h - S_ITEM * 0.5
 
 
 def _text_zone(o, sec, x, y, w) -> float:
     h = 0.0
     for it in sec["items"]:
+        rejected = it.get("status") == "rejected"
         h += _paragraph(o, f"item:{sec['id']}:{it['id']}", x, y + h, w, it["text"], S_TEXT,
-                        MUTED if it.get("status") == "rejected" else INK, strike=it.get("status") == "rejected")
-        h += S_TEXT * 0.4
-    return h
+                        MUTED if rejected else INK, strike=rejected)
+        h += S_TEXT * 0.45
+    return h - S_TEXT * 0.45
 
 
 def _ranks(items: list[dict], links: list) -> dict[str, int]:
@@ -139,8 +200,8 @@ def _flow_zone(o, sec, x, y, w) -> float:
     rank = _ranks(items, links)
     n_ranks = max(rank.values()) + 1
     has_labels = any(l[2] for l in links if len(l) > 2)
-    hgap, vgap = (1.1 if has_labels else 0.6), 0.45
-    per_row = max(1, min(n_ranks, int((w + hgap) // (2.1 + hgap))))
+    hgap, vgap = (1.05 if has_labels else 0.55), 0.4
+    per_row = max(1, min(n_ranks, int((w + hgap) // (2.0 + hgap))))
     bw = (w - hgap * (per_row - 1)) / per_row
     by_rank: dict[int, list[dict]] = {}
     for it in items:
@@ -155,18 +216,18 @@ def _flow_zone(o, sec, x, y, w) -> float:
             bx = x + col * (bw + hgap)
             ty0 = cy
             for it in by_rank.get(r, []):
-                lines = wrap(it["text"], bw - 0.3, S_BOX)
-                bh = len(lines) * S_BOX * LH + 0.3
+                lines = wrap(it["text"], bw - 0.32, S_BOX)
+                bh = len(lines) * S_BOX * LH + 0.34
                 g = f"item:{sec['id']}:{it['id']}"
                 st = it.get("status")
-                stroke = MUTED if st == "rejected" else (GREEN if st == "decided" else BLUE)
-                o.rect(g, bx, ty0, bw, bh, fill="#eef4ff" if st != "rejected" else "#f3f4f6", stroke=stroke, sw=2,
-                       dash=st == "rejected")
-                ty = ty0 + 0.15
+                stroke = MUTED if st == "rejected" else (GREEN if st == "decided" else INK)
+                o.rect(g, bx, ty0, bw, bh, fill=ZONE_FILL if st != "rejected" else BOARD_BG, stroke=stroke,
+                       sw=1.6 if st != "decided" else 2.2, r=0.1, dash=st == "rejected")
+                ty = ty0 + 0.17
                 for i, ln in enumerate(lines):
-                    tw = min(len(ln) * S_BOX * CHAR, bw - 0.3)
+                    tw = min(text_w(ln, S_BOX), bw - 0.32)
                     o.text(g, bx + (bw - tw) / 2, ty + i * S_BOX * LH, ln, S_BOX,
-                           MUTED if st == "rejected" else INK, maxw=bw - 0.3)
+                           MUTED if st == "rejected" else INK, maxw=bw - 0.32)
                 boxes[it["id"]] = (bx, ty0, bw, bh)
                 ty0 += bh + vgap
             col_h[r] = ty0 - cy - vgap
@@ -181,51 +242,58 @@ def _flow_zone(o, sec, x, y, w) -> float:
         g = f"link:{sec['id']}:{a}:{b}"
         if bx > ax + aw - 1e-6 and abs((by + bh2 / 2) - (ay + ah / 2)) < max(ah, bh2) * 3 and \
                 abs(by - ay) < 0.01 + max(ah, bh2) * 3 and int(rank[a] // per_row) == int(rank[b] // per_row):
-            p1, p2 = (ax + aw, ay + ah / 2), (bx, by + bh2 / 2)
+            p1, p2 = (ax + aw + 0.04, ay + ah / 2), (bx - 0.06, by + bh2 / 2)
         elif by > ay:
-            p1, p2 = (ax + aw / 2, ay + ah), (bx + bw2 / 2, by)
+            p1, p2 = (ax + aw / 2, ay + ah + 0.04), (bx + bw2 / 2, by - 0.06)
         else:
-            p1, p2 = (ax + aw / 2, ay), (bx + bw2 / 2, by + bh2)
-        o.line(g, *p1, *p2, color=INK, sw=2, arrow=True)
+            p1, p2 = (ax + aw / 2, ay - 0.04), (bx + bw2 / 2, by + bh2 + 0.06)
+        o.line(g, *p1, *p2, color=NOTE, sw=1.6, arrow=True)
         span = abs(p2[0] - p1[0]) - 0.1
-        n = int(span / (S_NOTE * 0.85 * CHAR))
+        lsize = S_NOTE * 0.88
+        n = int(span / (lsize * CHAR))
         if label and n >= 4 and abs(p2[1] - p1[1]) < 0.6:
             label = label if len(label) <= n else label[: n - 1] + "…"
-            lw = len(label) * S_NOTE * 0.85 * CHAR
-            o.text(g, (p1[0] + p2[0]) / 2 - lw / 2, min(p1[1], p2[1]) - S_NOTE * 1.45, label, S_NOTE * 0.85,
-                   PURPLE, italic=True)
+            lw = text_w(label, lsize)
+            o.text(g, (p1[0] + p2[0]) / 2 - lw / 2, min(p1[1], p2[1]) - lsize * 1.5, label, lsize, NOTE)
     return cy - y - vgap * 2.2
 
 
 def _table_zone(o, sec, x, y, w) -> float:
     cols = sec["columns"]
-    cw = w / len(cols)
+    size = S_ITEM * 0.92
+    # columns sized by content (header and cells), never narrower than a short word
+    want = [max([text_w(c, size)] + [text_w(r["cells"][i], size) for r in sec["rows"]]) for i, c in enumerate(cols)]
+    want = [min(max(v, 1.1), w * 0.6) for v in want]
+    lead = 0.3  # room for the ✓ / × marker
+    scale = (w - lead) / sum(want)
+    cw = [v * scale for v in want]
+    cx = [x + lead + sum(cw[:i]) for i in range(len(cols))]
     g = f"columns:{sec['id']}"
     for i, c in enumerate(cols):
-        o.text(g, x + i * cw + 0.08, y, c, S_ITEM, BLUE, bold=True, maxw=cw - 0.16)
-    hy = y + S_ITEM * LH + 0.08
-    o.line(g, x, hy, x + w, hy, color=INK, sw=1.5)
-    cy = hy + 0.12
-    for r in sec["rows"]:
+        o.text(g, cx[i], y, c, S_NOTE, NOTE, bold=True, maxw=cw[i] - 0.14)
+    hy = y + S_NOTE * LH + 0.06
+    o.line(g, x, hy, x + w, hy, color=FAINT, sw=1.4)
+    cy = hy + 0.14
+    rows = sorted(sec["rows"], key=lambda r: {"decided": 0, "rejected": 2}.get(r.get("status"), 1))
+    for r in rows:
         g = f"item:{sec['id']}:{r['id']}"
         st = r.get("status")
-        cells = [wrap(c, cw - 0.2, S_ITEM * 0.92) for c in r["cells"]]
-        rh = max(len(c) for c in cells) * S_ITEM * 0.92 * LH + 0.14
+        cells = [wrap(c, cw[i] - 0.16, size) for i, c in enumerate(r["cells"])]
+        rh = max(len(c) for c in cells) * size * LH + 0.06
         if st == "decided":
-            o.rect(g, x - 0.06, cy - 0.06, w + 0.12, rh, fill="#e3f7ee", stroke=GREEN, sw=1.5, r=0.06)
+            o.rect(g, x - 0.1, cy - 0.08, w + 0.2, rh + 0.06, fill="#eef7f1", stroke="#eef7f1", sw=0.5, r=0.06)
+            o.text(g, x, cy, "✓", size, GREEN, bold=True)
+        elif st == "rejected":
+            o.text(g, x, cy, "×", size, MUTED, bold=True)
         for i, lines in enumerate(cells):
             for j, ln in enumerate(lines):
                 color = MUTED if st == "rejected" else (GREEN if st == "decided" and i == 0 else INK)
-                o.text(g, x + i * cw + 0.08, cy + j * S_ITEM * 0.92 * LH, ln, S_ITEM * 0.92, color,
-                       bold=(i == 0), maxw=cw - 0.16)
-        if st == "rejected":
-            o.line(g, x, cy + rh / 2 - 0.08, x + w, cy + rh / 2 - 0.08, color=MUTED, sw=2)
-        cy += rh
-        o.line(g, x, cy - 0.04, x + w, cy - 0.04, color=ZONE_STROKE, sw=1)
-        cy += 0.08
-    for i in range(1, len(cols)):
-        o.line(f"columns:{sec['id']}", x + i * cw - 0.02, y, x + i * cw - 0.02, cy - 0.1, color=ZONE_STROKE, sw=1)
-    return cy - y
+                o.text(g, cx[i], cy + j * size * LH, ln, size, color, bold=(i == 0 and st != "rejected"),
+                       maxw=cw[i] - 0.14)
+        cy += rh + 0.04
+        o.line(g, x, cy, x + w, cy, color=FAINT, sw=1)
+        cy += 0.14
+    return cy - y - 0.14
 
 
 ZONES = {"list": _list_zone, "checklist": _list_zone, "text": _text_zone, "flow": _flow_zone, "table": _table_zone}
@@ -243,12 +311,13 @@ def layout_board(board: dict, cols: int = COLS) -> dict:
     """Lay the board out in `cols` columns (3 for a screen or video, 1 for a phone)."""
     o = _Out()
     width = MARGIN * 2 + cols * COL_W + (cols - 1) * GAP
-    _paragraph(o, "title", MARGIN, MARGIN, width - 2 * MARGIN, board.get("title", ""), 0.62, INK, bold=True)
-    th = len(wrap(board.get("title", ""), width - 2 * MARGIN, 0.62)) * 0.62 * LH
+    tw = width - 2 * MARGIN
+    _paragraph(o, "title", MARGIN, MARGIN, tw, board.get("title", ""), S_TITLE, INK, bold=True)
+    th = len(wrap(board.get("title", ""), tw, S_TITLE)) * S_TITLE * LH
     if board.get("subtitle"):
-        th += _paragraph(o, "subtitle", MARGIN, MARGIN + th, width - 2 * MARGIN, board["subtitle"], 0.28, MUTED)
-    top = MARGIN + th + 0.45
-    o.line("title", MARGIN, top - 0.22, width - MARGIN, top - 0.22, color=INK, sw=2.5)
+        th += 0.04 + _paragraph(o, "subtitle", MARGIN, MARGIN + th + 0.04, tw, board["subtitle"], S_SUB, NOTE)
+    top = MARGIN + th + 0.5
+    o.line("title", MARGIN, top - 0.26, width - MARGIN, top - 0.26, color=FAINT, sw=1.6)
 
     heights = [top] * cols
     for sec in board.get("sections", []):
@@ -258,14 +327,17 @@ def layout_board(board: dict, cols: int = COLS) -> dict:
         y = max(heights[best:best + span])
         w = span * COL_W + (span - 1) * GAP
         inner_x, inner_w = x + PAD, w - 2 * PAD
-        head_h = S_HEAD * LH + 0.18
+        head_lines = wrap(sec["title"], inner_w - 0.3, S_HEAD)
+        head_h = len(head_lines) * S_HEAD * LH + 0.2
         body = _Out()
         bh = ZONES[sec["kind"]](body, sec, inner_x, y + PAD + head_h, inner_w)
         h = PAD + head_h + bh + PAD
         g = f"section:{sec['id']}"
-        o.rect(g, x, y, w, h, fill=ZONE_FILL, stroke=ZONE_STROKE, sw=1.2, r=0.14)
-        o.text(g, inner_x, y + PAD, sec["title"].upper(), S_HEAD * 0.78, BLUE, bold=True, maxw=inner_w)
-        o.line(g, inner_x, y + PAD + head_h - 0.12, inner_x + inner_w, y + PAD + head_h - 0.12, color=BLUE, sw=1.2)
+        o.rect(g, x, y, w, h, fill=ZONE_FILL, stroke=ZONE_STROKE, sw=1.2, r=0.16)
+        tone = zone_tone(sec)
+        o.rect(g, inner_x, y + PAD + 0.04, 0.09, S_HEAD * 0.95, fill=tone, stroke=tone, sw=0.5, r=0.045)
+        for i, ln in enumerate(head_lines):
+            o.text(g, inner_x + 0.24, y + PAD + i * S_HEAD * LH, ln, S_HEAD, INK, bold=True, maxw=inner_w - 0.3)
         o.prims += body.prims
         for c in range(best, best + span):
             heights[c] = y + h + GAP
@@ -289,8 +361,7 @@ def layout_svg(layout: dict, scale: float = 100.0, font: str = "-apple-system, '
            'orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="context-stroke"/></marker></defs>']
     for p in layout["prims"]:
         if p["t"] == "text":
-            fit = (f' textLength="{n(p["maxw"])}" lengthAdjust="spacingAndGlyphs"'
-                   if p.get("maxw") and len(p["text"]) * p["size"] * 0.55 > p["maxw"] else "")
+            fit = ""  # wrapping already keeps lines inside their box; never stretch from an estimate
             out.append(f'<text x="{n(p["x"])}" y="{n(p["y"] + p["size"] * 0.92)}" font-size="{n(p["size"])}" '
                        f'fill="{p["color"]}" font-weight="{700 if p.get("bold") else 400}" '
                        f'font-style="{"italic" if p.get("italic") else "normal"}"{fit}>{escape(p["text"])}</text>')

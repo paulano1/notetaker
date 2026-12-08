@@ -24,10 +24,10 @@ class Timed:
     def __init__(self, agent):
         self.agent, self.name, self.calls = agent, getattr(agent, "name", "agent"), []
 
-    def run(self, board, transcript, context=None):
+    def run(self, board, transcript, context=None, preread=None):
         t = time.time()
         try:
-            res = self.agent.run(board, transcript, context)
+            res = self.agent.run(board, transcript, context, preread=preread)
             self.calls.append({"s": round(time.time() - t, 1), "ok": True})
             return res
         except Exception as e:

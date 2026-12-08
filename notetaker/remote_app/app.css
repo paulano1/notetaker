@@ -19,7 +19,8 @@ code { background: #ebe7dd; padding: 1px 5px; border-radius: 4px; font-size: 14p
 .center label { text-align: left; }
 .logo { width: 72px; height: 72px; margin-bottom: 12px; }
 label { display: block; font-size: 14px; color: var(--muted); margin: 12px 0; }
-input, select { display: block; width: 100%; margin-top: 6px; font: inherit; color: var(--ink); background: var(--panel);
+textarea { resize: vertical; font: inherit; }
+input, select, textarea { display: block; width: 100%; margin-top: 6px; font: inherit; color: var(--ink); background: var(--panel);
   border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; }
 button { font: inherit; border: 0; background: none; color: inherit; cursor: pointer; }
 .primary { width: 100%; background: var(--ink); color: #fff; border-radius: 12px; padding: 13px; font-weight: 600; margin-top: 6px; }

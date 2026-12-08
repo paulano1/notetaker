@@ -1,1 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#1f2933"/><rect x="96" y="120" width="320" height="230" rx="22" fill="#f4f1ea"/><path d="M140 180h150M140 225h110M140 270h170" stroke="#1a56db" stroke-width="18" stroke-linecap="round"/><path d="M330 300l62-62 26 26-62 62-34 8z" fill="#ffd43b" stroke="#1f2933" stroke-width="8"/><rect x="236" y="350" width="40" height="60" fill="#f4f1ea"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Notetaker</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f2a3c"/>
+      <stop offset="1" stop-color="#0d1422"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <!-- the board, shaped as a speech bubble: conversation becomes the whiteboard -->
+  <path d="M120 104h272a32 32 0 0 1 32 32v212a32 32 0 0 1-32 32H214l-74 58 14-58h-34a32 32 0 0 1-32-32V136a32 32 0 0 1 32-32z" fill="#f7f4ec"/>
+  <!-- voice (audio bars) settling into a written line that ends at the marker tip -->
+  <path d="M146 196v0M180 172v48M214 148v96M248 166v60M282 184v24M316 196h52" fill="none" stroke="#2f6bff" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="384" cy="196" r="17" fill="#ffb020"/>
+  <path d="M138 286h212M138 334h132" fill="none" stroke="#1f2a3c" stroke-width="20" stroke-linecap="round"/>
+</svg>

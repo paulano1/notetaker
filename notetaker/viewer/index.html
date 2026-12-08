@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Whiteboard</title>
+<link rel="icon" href="/viewer/icon.svg">
 <style>
   :root {
     --bg: #f8f6f1; --panel: #ffffff; --ink: #212529; --muted: #6c757d; --line: #e3dfd6; --accent: #4c6ef5;
@@ -191,6 +192,14 @@ function draw(animate) {
 function maybeStop() { if (S.sel >= S.history.length - 1) { S.playing = false; $("play").classList.remove("on"); } }
 
 const n = (v) => Math.round(v * 100);
+// Squeeze only the lines that really overflow their space once the browser has measured them.
+function fitText(svg) {
+  for (const t of svg.querySelectorAll("text[data-maxw]")) {
+    const max = +t.dataset.maxw;
+    try { if (t.getComputedTextLength() > max) { t.setAttribute("textLength", max); t.setAttribute("lengthAdjust", "spacingAndGlyphs"); } } catch {}
+  }
+}
+
 function drawSvg(step, animate) {
   const svg = $("svg");
   const L = step.layout;
@@ -211,7 +220,7 @@ function drawSvg(step, animate) {
       if (p.t === "text") {
         out += `<text x="${n(p.x)}" y="${n(p.y + p.size * 0.92)}" font-size="${n(p.size)}" fill="${p.color}"
           font-weight="${p.bold ? 700 : 400}" font-style="${p.italic ? "italic" : "normal"}"
-          ${p.maxw && p.text.length * p.size * 0.55 > p.maxw ? `textLength="${n(p.maxw)}" lengthAdjust="spacingAndGlyphs"` : ""}
+          ${p.maxw ? `data-maxw="${n(p.maxw)}"` : ""}
           >${esc(p.text)}</text>`;
       } else if (p.t === "rect") {
         out += `<rect x="${n(p.x)}" y="${n(p.y)}" width="${n(p.w)}" height="${n(p.h)}" rx="${n(p.r)}" fill="${p.fill}"
@@ -224,6 +233,7 @@ function drawSvg(step, animate) {
     out += `</g>`;
   }
   svg.innerHTML = out;
+  fitText(svg);
 }
 
 // group key -> first step it appeared in (for click-to-jump)

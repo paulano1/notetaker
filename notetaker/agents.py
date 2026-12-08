@@ -27,25 +27,30 @@ who is doing what.
 How a great board is kept:
 - A clear TITLE that names what the discussion is actually about (rename it as that becomes clearer), and a
   SUBTITLE with who is talking and the purpose.
-- A few labelled ZONES, not a pile of notes. Pick zones that fit THIS conversation, e.g. "Goal", "How it
-  works", "Options", "Open questions", "Decisions", "Next steps", "Risks", "Parking lot". Usually 3–7.
+- A few labelled ZONES, not a pile of notes: usually 4–6, named for THIS conversation ("Pilot results",
+  "Pricing options"), plus "Decisions" and "Next steps" once anything is decided or assigned. Merge thin
+  zones; a zone with one item usually belongs inside another.
 - Choose the zone's SHAPE to match the content:
     text      – one or two sentences, e.g. the goal or problem statement
     list      – grouped points; use children for sub-points under a parent point
     checklist – next steps / action items, each with an owner when known
-    flow      – when someone describes a process, pipeline, architecture or sequence: boxes + arrows
-    table     – when options are compared along some criteria (columns = criteria)
-- Write like a whiteboard, not a transcript: 2–8 words per item, noun phrases, no filler, no "Ana said".
-  Paraphrase and compress. Never copy sentences verbatim.
+    flow      – only when someone walks through a real process or sequence: boxes + arrows
+    table     – only when options are compared along the same criteria (columns = criteria)
+- Write the way a person writes on a whiteboard, in the speakers' own vocabulary: 3–8 plain words per item,
+  concrete nouns and numbers ("Spend cap per account", "Churn 3.1% → 4.4%"). No marketing or consultant
+  words (leverage, robust, streamline, key insight, deep dive, holistic), no "X said", no full sentences
+  ending in a period, no emoji.
+- Say each thing ONCE on the whole board. A decision lives in Decisions (mark it "decided"), not also as an
+  idea elsewhere; an action lives in Next steps only.
+- Notes are rare: only the answer to a question, or the reason something was dropped, in ≤8 words.
+  Children are for genuine sub-points (at most 3–4); otherwise leave them out.
 - EDIT, don't just append: merge duplicates, tighten wording, move things to the right zone, and promote
   points as the talk moves on. When a question gets answered, set status "answered" and put the answer in
-  "note". When something is agreed, mark it "decided" (and list it in Decisions). When an idea is dropped
-  or overruled, keep it but set status "rejected" so the board shows it was considered. When an action is
-  reported finished, set "done".
-- Keep zone names truthful: "Open questions" holds only questions that are still open. Once answered,
-  either delete the question (if the answer now lives in Decisions) or keep it with status "answered".
-  Don't repeat the same point in several zones.
-- Keep it scannable: at most ~10 items per zone; fold detail into children or notes.
+  "note". When something is agreed, mark it "decided". When an idea is dropped or overruled, keep it but set
+  status "rejected" so the board shows it was considered. When an action is reported finished, set "done".
+- Keep zone names truthful: "Open questions" holds only questions that are still open.
+- Keep it scannable: at most 8 items per zone and ~35 items on the whole board. As the meeting grows,
+  compress older detail (fold finished threads into one line) rather than adding more.
 - Keep existing ids for things that are still on the board, and keep zone order stable unless reorganising
   clearly helps. New ids are short kebab-case.
 - Ignore small talk. If nothing board-worthy was said, return the board unchanged.
@@ -73,7 +78,7 @@ Return ONLY one JSON object (no prose, no code fences) with this shape:
   }}
 }}
 
-CURRENT BOARD (JSON):
+{preread}CURRENT BOARD (JSON):
 {board}
 
 EARLIER CONVERSATION (context only, already reflected on the board):
@@ -104,9 +109,30 @@ def _lines(utts: list[dict]) -> str:
     return "\n".join(f"{u.get('speaker') or '?'}: {u['text']}" for u in utts) or "(none)"
 
 
-def build_prompt(board: dict, transcript: list[dict], context: list[dict] | None = None) -> str:
+PREREAD_LIMIT = 16000  # characters of pre-read material per prompt
+
+
+def format_preread(docs: list[dict] | None) -> str:
+    """Pre-read documents (agenda, brief, spec…) as background for the facilitator."""
+    if not docs:
+        return ""
+    budget = PREREAD_LIMIT // len(docs)
+    parts = []
+    for d in docs:
+        text = d.get("text", "").strip()
+        if len(text) > budget:
+            text = text[:budget].rsplit(" ", 1)[0] + " […]"
+        parts.append(f"--- {d.get('title') or 'document'} ---\n{text}")
+    return ("PRE-READ (shared before the meeting; background only). Use it to name things exactly as the documents\n"
+            "do, to recognise agenda items, and to link discussion to them. Do NOT copy it onto the board: only what\n"
+            "the conversation actually covers goes on the board. If there is an agenda, it may shape the zones.\n"
+            + "\n".join(parts) + "\n\n")
+
+
+def build_prompt(board: dict, transcript: list[dict], context: list[dict] | None = None,
+                 preread: list[dict] | None = None) -> str:
     return PROMPT.format(board=json.dumps(board, ensure_ascii=False), context=_lines(context or []),
-                         transcript=_lines(transcript))
+                         transcript=_lines(transcript), preread=format_preread(preread))
 
 
 def extract_json(text: str) -> dict:
@@ -156,7 +182,8 @@ def parse_result(text: str) -> AgentResult:
 class Agent:
     name = "agent"
 
-    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None) -> AgentResult:
+    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None,
+            preread: list[dict] | None = None) -> AgentResult:
         raise NotImplementedError
 
 
@@ -168,8 +195,9 @@ class CommandAgent(Agent):
     def available(self) -> bool:
         return shutil.which(shlex.split(self.command)[0]) is not None
 
-    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None) -> AgentResult:
-        prompt = build_prompt(board, transcript, context)
+    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None,
+            preread: list[dict] | None = None) -> AgentResult:
+        prompt = build_prompt(board, transcript, context, preread)
         argv = [a.replace("{model}", self.model) for a in shlex.split(self.command)]
         argv = [prompt if a == "{prompt}" else a for a in argv]
         proc = subprocess.run(argv, input=prompt if self.stdin else None, capture_output=True, text=True,
@@ -196,7 +224,8 @@ class HeuristicAgent(Agent):
                         r"let'?s go with|let'?s|i'?ll|one (risk|concern) is( that)?|i worry about|we decided( that)?)\s+",
                         re.I)
 
-    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None) -> AgentResult:
+    def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None,
+            preread: list[dict] | None = None) -> AgentResult:
         b = json.loads(json.dumps(board))
         secs = {s["id"]: s for s in b.get("sections", [])}
         if not b.get("sections") and transcript:

@@ -70,6 +70,7 @@ class Session:
                        "source": None, "source_error": None}
         self._lock = threading.Lock()
         self._context: list[dict] = [u for st in self.board.history for u in st.transcript]
+        self.preread: list[dict] = self._load_preread()
 
     # -------------------------------------------------------------- plumbing
     def emit(self, event: dict) -> None:
@@ -78,6 +79,19 @@ class Session:
                 fn(event)
             except Exception:  # a dead browser tab must not kill the session
                 pass
+
+    def _load_preread(self) -> list[dict]:
+        p = self.cfg.dir / "preread.json"
+        return json.loads(p.read_text()) if p.exists() else []
+
+    def add_preread(self, title: str, text: str) -> dict:
+        """Seed a pre-read document (agenda, brief, spec…); the facilitator uses it as background."""
+        doc = {"title": (title or "document").strip()[:120], "text": text.strip()[:200_000], "ts": time.time()}
+        with self._lock:
+            self.preread = [d for d in self.preread if d["title"] != doc["title"]] + [doc]
+            (self.cfg.dir / "preread.json").write_text(json.dumps(self.preread, indent=1))
+        self.emit({"type": "preread", "preread": [{"title": d["title"], "chars": len(d["text"])} for d in self.preread]})
+        return doc
 
     def _load_renders(self) -> dict:
         p = self.cfg.dir / "renders.json"
@@ -90,6 +104,7 @@ class Session:
         with self._lock:
             from dataclasses import asdict
             return {"session": self.cfg.name, "status": self.status, "renders": self.renders,
+                    "preread": [{"title": d["title"], "chars": len(d["text"])} for d in self.preread],
                     "history": [asdict(s) for s in self.board.history]}
 
     def set_source_status(self, text: str | None, error: str | None = None) -> None:
@@ -183,14 +198,14 @@ class Session:
         self._set_status(state="thinking", error=None)
         context = self._context[-12:]
         try:
-            res = self.agent.run(self.board.current, batch, context)
+            res = self.agent.run(self.board.current, batch, context, preread=self.preread or None)
         except Exception as e:  # noqa: BLE001
             err = f"{type(e).__name__}: {e}"
             print(f"[notetaker] agent failed: {err}", file=sys.stderr)
             if not self.cfg.fallback_to_heuristic:
                 self._set_status(state="error", error=err)
                 return
-            res = self._fallback.run(self.board.current, batch, context)
+            res = self._fallback.run(self.board.current, batch, context, preread=self.preread or None)
             self.status["error"] = err
         self._context.extend(batch)
         with self._lock:

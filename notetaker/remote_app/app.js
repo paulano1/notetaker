@@ -116,7 +116,7 @@ function askSpeaker() {
 
 function sheet(html, handlers = {}) {
   $("sheetBody").innerHTML = html;
-  for (const [id, fn] of Object.entries(handlers)) $(id).onclick = () => { $("sheet").close(); fn(); };
+  for (const [id, fn] of Object.entries(handlers)) { const el = $(id); if (el) el.onclick = () => { $("sheet").close(); fn(); }; }
   $("sheet").showModal();
 }
 $("sheetClose").onclick = () => $("sheet").close();
@@ -130,6 +130,7 @@ async function openSession(name, startMic = false) {
   show("session");
   const st = await api(`api/sessions/${encodeURIComponent(name)}/state?cols=1`);
   S.history = st.history;
+  S.preread = st.preread || [];
   for (const s of S.history) for (const u of s.transcript) addSaid(u, false);
   setStatus(st.live ? st.status : { state: "ended" });
   $("dock").hidden = !st.live;
@@ -166,10 +167,19 @@ function select(i, animate = true) {
 }
 
 const n = (v) => Math.round(v * 100);
+// Squeeze only the lines that really overflow their space once the browser has measured them.
+function fitText(svg) {
+  for (const t of svg.querySelectorAll("text[data-maxw]")) {
+    const max = +t.dataset.maxw;
+    try { if (t.getComputedTextLength() > max) { t.setAttribute("textLength", max); t.setAttribute("lengthAdjust", "spacingAndGlyphs"); } } catch {}
+  }
+}
+
 function drawSteps() {
-  $("steps").innerHTML = S.history.map((s, i) => `<button class="step ${i === S.sel ? "sel" : ""}" data-i="${i}">
+  const pr = (S.preread || []).length ? `<div class="step"><b>Pre-read</b>${S.preread.map((d) => esc(d.title)).join(" · ")}</div>` : "";
+  $("steps").innerHTML = pr + S.history.map((s, i) => `<button class="step ${i === S.sel ? "sel" : ""}" data-i="${i}">
     <b>Step ${i + 1} · ${new Date(s.ts * 1000).toLocaleTimeString()}</b>${esc(s.summary || (s.changes || []).slice(0, 2).join("; ").replace(/\*\*/g, ""))}</button>`).reverse().join("")
-    || '<p class="muted">No steps yet.</p>';
+    || (pr ? "" : '<p class="muted">No steps yet.</p>');
 }
 $("steps").addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) { select(+b.dataset.i); tab("board"); } });
 
@@ -190,7 +200,7 @@ function draw(step, animate) {
     out += `<g class="${isAdded ? "added" : isChanged ? "changed" : ""}">`;
     for (const p of prims) {
       if (p.t === "text") {
-        const fit = p.maxw && p.text.length * p.size * 0.55 > p.maxw ? `textLength="${n(p.maxw)}" lengthAdjust="spacingAndGlyphs"` : "";
+        const fit = p.maxw ? `data-maxw="${n(p.maxw)}"` : "";
         out += `<text x="${n(p.x)}" y="${n(p.y + p.size * 0.92)}" font-size="${n(p.size)}" fill="${esc(p.color)}" font-weight="${p.bold ? 700 : 400}" font-style="${p.italic ? "italic" : "normal"}" ${fit}>${esc(p.text)}</text>`;
       } else if (p.t === "rect") {
         out += `<rect x="${n(p.x)}" y="${n(p.y)}" width="${n(p.w)}" height="${n(p.h)}" rx="${n(p.r)}" fill="${esc(p.fill)}" stroke="${esc(p.stroke)}" stroke-width="${n(p.sw * 0.03)}" ${p.dash ? 'stroke-dasharray="15 10"' : ""}/>`;
@@ -201,6 +211,7 @@ function draw(step, animate) {
     out += "</g>";
   }
   svg.innerHTML = out;
+  fitText(svg);
 }
 
 function tab(name) {
@@ -211,8 +222,10 @@ document.querySelector(".tabs").addEventListener("click", (e) => { const b = e.t
 $("backBtn").onclick = () => home();
 $("speakerLink").onclick = (e) => { e.preventDefault(); askSpeaker(); };
 $("sMenuBtn").onclick = () => sheet(`<h2>${esc(S.session)}</h2>
+  ${$("dock").hidden ? "" : '<button class="item" id="shPreread">Add pre-read (agenda, brief…)</button>'}
   <button class="item" id="shExport">Share board as Markdown</button>
   ${$("dock").hidden ? "" : '<button class="item danger" id="shStop">End session for everyone</button>'}`, {
+  shPreread: () => prereadSheet(),
   shExport: async () => {
     const md = await api(`api/sessions/${encodeURIComponent(S.session)}/markdown`);
     if (navigator.share) navigator.share({ title: S.session, text: md }).catch(() => {});
@@ -224,6 +237,32 @@ $("sMenuBtn").onclick = () => sheet(`<h2>${esc(S.session)}</h2>
     await api(`api/sessions/${encodeURIComponent(S.session)}/stop`, { method: "POST" });
   },
 });
+
+function prereadSheet() {
+  $("sheetBody").innerHTML = `<h2>Add pre-read</h2>
+    <p class="muted small">Agenda, brief or spec shared before the meeting. The facilitator uses it as background:
+      names, agenda items, context. Only what you discuss goes on the board.</p>
+    <label>Title<input id="prTitle" maxlength="120" placeholder="e.g. Agenda"></label>
+    <label>Text<textarea id="prText" rows="7" placeholder="Paste text here…"></textarea></label>
+    <label>…or a file<input id="prFile" type="file" accept=".txt,.md,.markdown,.csv,.json,text/*"></label>
+    <button class="primary" id="prSave">Add</button><p class="err" id="prErr"></p>`;
+  $("prFile").onchange = async () => {
+    const f = $("prFile").files[0]; if (!f) return;
+    if (f.size > 1024 * 1024) { $("prErr").textContent = "That file is over 1 MB; paste the relevant part instead."; return; }
+    $("prText").value = await f.text();
+    if (!$("prTitle").value) $("prTitle").value = f.name.replace(/\.[^.]+$/, "");
+  };
+  $("prSave").onclick = async () => {
+    const text = $("prText").value.trim();
+    if (!text) { $("prErr").textContent = "Paste some text or choose a file."; return; }
+    $("prSave").disabled = true;
+    try {
+      await api(`api/sessions/${encodeURIComponent(S.session)}/preread`, { json: { title: $("prTitle").value.trim() || "Pre-read", text } });
+      $("sheet").close();
+    } catch (e) { $("prErr").textContent = e.message; $("prSave").disabled = false; }
+  };
+  $("sheet").showModal();
+}
 
 $("say").onsubmit = async (e) => {
   e.preventDefault();
@@ -270,6 +309,8 @@ function onEvent(ev) {
     S.history.push(ev.step);
     S.pending.forEach((p) => p.classList.remove("pending")); S.pending = [];
     if (S.live) select(S.history.length - 1); else drawSteps();
+  } else if (ev.type === "preread") {
+    S.preread = ev.preread; drawSteps();
   } else if (ev.type === "ended") {
     stopMic(); closeStream(); $("dock").hidden = true; setStatus({ state: "ended" });
   }

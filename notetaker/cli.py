@@ -6,6 +6,8 @@
   notetaker agents – show which local agent CLIs were found
   notetaker mics   – list microphones
   notetaker remote – phone remote: hub, network setup, device pairing
+  notetaker mcp    – MCP server for your agent (sessions, pre-reads, boards)
+  notetaker service / storage – keep the hub running; durable storage
 """
 
 from __future__ import annotations
@@ -135,6 +137,9 @@ def cmd_remote(args) -> int:
             r["allowed_identities"] = args.allow_identity
         cfg["remote"] = r
         user_config.save(cfg)
+        from .service import restart_if_installed
+        if restart_if_installed():
+            print("[remote] restarted the hub service with the new settings")
         print(f"[remote] devices will reach the hub at {r['url']} ({r['network']}). "
               f"Next: `notetaker remote` (or the menu bar), then `notetaker remote pair`.")
         return 0
@@ -169,6 +174,30 @@ def cmd_remote(args) -> int:
         print(json.dumps({**r, "devices": len(reg.devices())}, indent=2))
         return 0
     return 1
+
+
+def cmd_storage(args) -> int:
+    from .storage import from_config
+    cfg = user_config.load()
+    mirror = from_config(cfg)
+    root = Path(cfg["sessions"]).expanduser()
+    print(f"  sessions folder: {root}")
+    if not mirror:
+        print('  bucket: none (set "storage": {"s3": {"bucket": ...}} in config.json to mirror sessions)')
+        return 0 if args.action == "status" else 1
+    print(f"  bucket: s3://{mirror.bucket}/{mirror.prefix}")
+    if args.action == "push":
+        n = sum(mirror.push(d.name) for d in sorted(root.iterdir()) if (d / "board.json").exists())
+        print(f"  uploaded {n} changed file(s)")
+    elif args.action == "restore":
+        got = mirror.restore()
+        print(f"  restored: {', '.join(got) or 'nothing missing'}")
+    return 0
+
+
+def cmd_service(args) -> int:
+    from . import service
+    return service.main(args)
 
 
 def cmd_agents(_args) -> int:
@@ -218,6 +247,10 @@ def cmd_run(args) -> int:
     cfg = SessionConfig(name=name, root=Path(args.sessions), batch_utterances=args.batch, batch_seconds=args.batch_seconds,
                         render=render, render_quality=args.quality, keep_on_source_error=not args.no_server)
     session = Session(cfg, agent, obsidian)
+    from .storage import from_config
+    mirror = from_config(user_config.load())
+    if mirror:
+        session.listeners.append(mirror.listener(name))
     try:
         source = _source(args, session)  # validates microphones before anything else starts
     except SystemExit:
@@ -242,6 +275,8 @@ def cmd_run(args) -> int:
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
     session.run(source)
+    if mirror:
+        mirror.push(name)
     print(f"[notetaker] done: {cfg.dir}", file=sys.stderr)
     if not args.no_server and args.stay:
         print("[notetaker] viewer still running; Ctrl-C to quit", file=sys.stderr)
@@ -362,6 +397,23 @@ def main(argv: list[str] | None = None) -> int:
     rv = rsub.add_parser("revoke", help="remove a registered device")
     rv.add_argument("device", help="device id or name")
     rsub.add_parser("status", help="show the remote settings")
+
+    mp = sub.add_parser("mcp", help="MCP server so your agent can run sessions, seed pre-reads and read boards")
+    mp.set_defaults(fn=lambda a: __import__("notetaker.mcp_server", fromlist=["main"]).main(a), action="serve")
+    msub = mp.add_subparsers(dest="action")
+    msub.add_parser("serve", help="run the stdio MCP server (what your agent launches)")
+    ml = msub.add_parser("link", help="register this agent as a device of the hub")
+    ml.add_argument("--pairing-link", help="a pairing link from `notetaker remote pair` on another machine")
+    ml.add_argument("--name", help="device name shown on the hub")
+    msub.add_parser("install", help="link and add the server to Claude Code (or print the config)")
+
+    so = sub.add_parser("storage", help="durable storage: status, push sessions to the bucket, restore")
+    so.add_argument("action", nargs="?", default="status", choices=["status", "push", "restore"])
+    so.set_defaults(fn=cmd_storage)
+
+    sv = sub.add_parser("service", help="run the phone hub as a background service (launchd / systemd)")
+    sv.add_argument("action", choices=["install", "uninstall", "status"])
+    sv.set_defaults(fn=cmd_service)
 
     m = sub.add_parser("menubar", help="macOS menu-bar app")
     m.set_defaults(fn=lambda _a: __import__("notetaker.menubar", fromlist=["main"]).main())

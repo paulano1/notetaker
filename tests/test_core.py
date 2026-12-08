@@ -61,7 +61,7 @@ def test_commit_diff_and_changes():
 
 def test_layout_has_no_overlapping_zones():
     lay = layout_board(normalize(BOARD))
-    zones = [p for p in lay["prims"] if p["t"] == "rect" and p["g"].startswith("section:")]
+    zones = [p for p in lay["prims"] if p["t"] == "rect" and p["g"].startswith("section:") and p["w"] > 1]
     assert len(zones) == 5
     for i, a in enumerate(zones):
         for b in zones[i + 1:]:

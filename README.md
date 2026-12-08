@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="112" alt="Notetaker logo"></p>
+
 # notetaker — a local-first running whiteboard
 
 Two people talk through ideas. notetaker keeps the whiteboard the way a very organised facilitator would,
@@ -152,6 +154,39 @@ failures lock the client out for 15 minutes.
 ```json
 "agents": { "devin": { "cmd": "devin -p {prompt}" }, "mine": { "cmd": "my-agent --json", "stdin": true } }
 ```
+
+## Pre-reads and your agent (MCP)
+
+Seed a session with its pre-read documents (an agenda, a brief, a spec). The facilitator reads them as
+background: it uses their names and recognises agenda items, but only what is actually discussed goes on the
+board. Add them from the phone (⋯ → Add pre-read), or from your coding agent over MCP:
+
+```sh
+notetaker mcp install        # registers the agent as a hub device and adds it to Claude Code
+```
+
+Then ask your agent, for example: *“start a notetaker session called Q3 pricing with ~/docs/agenda.md as
+pre-read”*, *“what has been decided so far?”*, *“stop the session”*. Tools: `status`, `list_sessions`,
+`start_session` (with pre-read files or text), `add_preread`, `say`, `get_board` (Markdown or JSON),
+`get_transcript`, `stop_session`.
+
+The MCP server is a client of your hub with its own device token (`~/.notetaker/mcp.json`, owner-only), so it
+passes the same network and identity checks as a phone and shows up in `notetaker remote devices`, where
+you can revoke it. For an agent on another machine: `notetaker remote pair` on the hub, then
+`notetaker mcp link --pairing-link "<link>"` on the agent's machine. Other MCP clients: `notetaker mcp install`
+prints the JSON to paste.
+
+## Self-host anywhere
+
+- **Mac**: `./install.sh` (menu-bar app) and `notetaker service install` to keep the hub running at login.
+- **Linux box / NAS / home server**: `./install-host.sh --data /srv/notes`, then `notetaker service install`
+  (systemd user service).
+- **Docker**: `cp docker/.env.example .env`, set `TS_AUTHKEY`, then `docker compose up -d`. The hub joins
+  your tailnet through a Tailscale sidecar and is not exposed anywhere else; `--profile lan` serves it on
+  your LAN instead. Log in to Claude Code once inside: `docker compose exec hub claude`.
+- **Durable storage**: point `sessions` in config at any disk or NAS mount, and/or mirror to any
+  S3-compatible bucket (`"storage": {"s3": {"bucket": "..."}}`; credentials come only from the standard AWS
+  environment or profile, never from the config file). `notetaker storage push|restore`.
 
 ## Session folder
 

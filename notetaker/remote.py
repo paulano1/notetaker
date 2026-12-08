@@ -52,6 +52,7 @@ APP_DIR = Path(__file__).parent / "remote_app"
 PAIR_TTL = 10 * 60
 MAX_JSON = 64 * 1024
 MAX_AUDIO = 4 * 1024 * 1024          # ~2 minutes of 16 kHz int16 mono
+MAX_DOC = 1024 * 1024                # one pre-read document (text)
 LOCKOUT_FAILS, LOCKOUT_WINDOW, LOCKOUT_FOR = 8, 600, 900
 NAME_RX = re.compile(r"^[\w][\w .-]{0,79}$")
 TAILNET_IPS = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
@@ -245,6 +246,18 @@ class Hub:
         self.clients: dict[str, list[queue.Queue]] = {}
         self.lock = threading.Lock()
         self.transcribe = Transcriber(self.cfg["whisper_model"])
+        from .storage import from_config
+        self.mirror = from_config(self.cfg)
+        if self.mirror:
+            threading.Thread(target=self._restore, name="restore", daemon=True).start()
+
+    def _restore(self) -> None:
+        try:
+            got = self.mirror.restore()
+            if got:
+                print(f"[storage] restored {len(got)} session(s) from the bucket", file=sys.stderr)
+        except Exception as e:  # noqa: BLE001
+            print(f"[storage] restore failed: {e}", file=sys.stderr)
 
     def harnesses(self) -> list[dict]:
         rows = available_harnesses(self.cfg.get("agents"))
@@ -297,6 +310,8 @@ class Hub:
                                       render_quality=cfg["quality"], keep_on_source_error=True), agent, obsidian)
             s.set_source_status("remote devices")
             s.listeners.append(lambda ev, n=name: self.broadcast(n, ev))
+            if self.mirror:
+                s.listeners.append(self.mirror.listener(name))
             t = threading.Thread(target=self._run, args=(name, s), name=f"session-{name}", daemon=True)
             self.live[name] = (s, t)
             t.start()
@@ -332,12 +347,16 @@ class Hub:
             bj = self.root / name / "board.json"
             if not bj.exists():
                 raise FileNotFoundError(name)
-            st = {"session": name, "history": [asdict(s) for s in Board.load(bj).history]}
+            pr = self.root / name / "preread.json"
+            st = {"session": name, "history": [asdict(s) for s in Board.load(bj).history],
+                  "preread": [{"title": d["title"], "chars": len(d["text"])}
+                              for d in (json.loads(pr.read_text()) if pr.exists() else [])]}
             status = {"state": "ended"}
         hist = st["history"]
         for h in hist:
             h["layout"] = layout_board(h["board"], cols=cols)
-        return {"session": name, "live": bool(live), "status": status, "history": hist}
+        return {"session": name, "live": bool(live), "status": status, "history": hist,
+                "preread": st.get("preread", [])}
 
     def broadcast(self, name: str, ev: dict) -> None:
         for q in list(self.clients.get(name, [])):
@@ -441,10 +460,14 @@ def make_handler(hub: Hub, gate: Gate):
         def do_GET(self):  # noqa: N802
             u = urlparse(self.path)
             path, qs = u.path, parse_qs(u.query)
-            if not path.startswith("/api/"):
+            if not path.startswith("/api/") and path != "/healthz":
                 if not gate.network_ok(self.client_address[0]):
                     return self._err(403, "not on an allowed network")
                 return self._static(path.lstrip("/"))
+            if path == "/healthz":  # for uptime monitors: says nothing about the data
+                if not gate.network_ok(self.client_address[0]):
+                    return self._err(403, "not on an allowed network")
+                return self._json({"ok": True, "live_sessions": len(hub.live)})
             if path == "/api/hello":
                 if self._guard(need_device=False) is None:
                     return
@@ -532,16 +555,21 @@ def make_handler(hub: Hub, gate: Gate):
             dev_id, dev, _who = g
             try:
                 if path == "/api/sessions":
-                    body = json.loads(self._body(MAX_JSON) or b"{}")
+                    body = json.loads(self._body(MAX_DOC * 4) or b"{}")
                     name = _name(body.get("name") or time.strftime("%Y-%m-%d %H%M"))
                     if not name:
                         return self._err(400, "use letters, digits, spaces, dots, dashes")
                     harness = body.get("harness") or None
                     if harness and harness not in {h["name"] for h in hub.harnesses()}:
                         return self._err(400, "unknown harness")
-                    hub.start(name, harness)
-                    return self._json({"name": name})
-                m = re.match(r"^/api/sessions/([^/]+)/(stop|utterance|audio)$", path)
+                    docs = body.get("preread") or []
+                    if not isinstance(docs, list) or len(docs) > 20:
+                        return self._err(400, "preread must be a list of up to 20 {title, text}")
+                    s = hub.start(name, harness)
+                    for d in docs:
+                        s.add_preread(str(d.get("title") or "document"), str(d.get("text") or ""))
+                    return self._json({"name": name, "preread": len(s.preread)})
+                m = re.match(r"^/api/sessions/([^/]+)/(stop|utterance|audio|preread)$", path)
                 if not m or not _name(m.group(1)):
                     return self._err(404, "not found")
                 name, what = _name(m.group(1)), m.group(2)
@@ -550,6 +578,13 @@ def make_handler(hub: Hub, gate: Gate):
                     return self._json({"stopped": hub.stop(name)})
                 if not live:
                     return self._err(409, "session is not running (start it again)")
+                if what == "preread":
+                    body = json.loads(self._body(MAX_DOC) or b"{}")
+                    text = str(body.get("text") or "").strip()
+                    if not text:
+                        return self._err(400, "empty document")
+                    doc = live[0].add_preread(str(body.get("title") or "document"), text)
+                    return self._json({"title": doc["title"], "chars": len(doc["text"]), "count": len(live[0].preread)})
                 speaker = (qs.get("speaker", [None])[0] or dev["name"])[:40]
                 if what == "utterance":
                     body = json.loads(self._body(MAX_JSON) or b"{}")

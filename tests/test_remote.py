@@ -106,7 +106,7 @@ def test_device_drives_a_live_session(hub):
     url, reg = hub()
     tok = pair(url, reg)
     assert call(url, "/api/sessions", tok, body={"name": "../x"})[0] == 400
-    assert call(url, "/api/sessions", tok, body={"name": "Plan", "harness": "heuristic"}) == (200, {"name": "Plan"})
+    assert call(url, "/api/sessions", tok, body={"name": "Plan", "harness": "heuristic"}) == (200, {"name": "Plan", "preread": 0})
     call(url, "/api/sessions/Plan/utterance", tok, body={"text": "we decided to ship the phone remote this week"})
     import time
     for _ in range(50):
@@ -117,3 +117,33 @@ def test_device_drives_a_live_session(hub):
     assert st["live"] and st["history"][0]["transcript"][0]["speaker"] == "phone"
     assert st["history"][0]["layout"]["w"] < 10   # single-column phone layout
     assert call(url, "/api/sessions/Plan/stop", tok, body={})[1] == {"stopped": True}
+
+
+def test_preread_is_seeded_and_reaches_the_facilitator(hub, monkeypatch):
+    from notetaker import agents
+
+    seen = []
+    real = agents.HeuristicAgent.run
+
+    def spy(self, board, transcript, context=None, preread=None):
+        seen.append(preread)
+        return real(self, board, transcript, context, preread)
+
+    monkeypatch.setattr(agents.HeuristicAgent, "run", spy)
+    url, reg = hub()
+    tok = pair(url, reg)
+    st, body = call(url, "/api/sessions", tok, body={"name": "Review", "harness": "heuristic",
+                                                      "preread": [{"title": "Agenda", "text": "1. Pricing pilot"}]})
+    assert st == 200 and body["preread"] == 1
+    assert call(url, "/api/sessions/Review/preread", tok, body={"title": "Spec", "text": "Spend cap per month"})[1]["count"] == 2
+    assert call(url, "/api/sessions/Review/preread", tok, body={"title": "Empty", "text": " "})[0] == 400
+    call(url, "/api/sessions/Review/utterance", tok, body={"text": "we decided to cap monthly spend for pilot accounts"})
+    import time
+    for _ in range(50):
+        if seen:
+            break
+        time.sleep(0.1)
+    assert [d["title"] for d in seen[0]] == ["Agenda", "Spec"]
+    assert [d["title"] for d in call(url, "/api/sessions/Review/state", tok)[1]["preread"]] == ["Agenda", "Spec"]
+    prompt = agents.build_prompt({}, [{"speaker": "A", "text": "hi"}], [], seen[0])
+    assert "PRE-READ" in prompt and "Spend cap per month" in prompt
