@@ -129,10 +129,36 @@ def format_preread(docs: list[dict] | None) -> str:
             + "\n".join(parts) + "\n\n")
 
 
+WRAPUP = """THE MEETING HAS ENDED. This is the final tidy-up of the board, done with the full transcript below
+(the board was kept live, from short stretches of conversation, so things said in passing may be missing).
+Check the whole meeting and fix the board:
+- Every decision or agreement reached (including ones made inside someone's update) is in a "Decisions" zone,
+  marked "decided", said once.
+- Every commitment ("I'll…", "X will…", "can you…" that was accepted) is in "Next steps" with its owner and
+  any deadline, exactly as said. Nothing finished is left open; nothing open is marked done.
+- Problems still unsolved at the end are visible as risks or open questions; questions answered later are
+  marked "answered".
+- The title and subtitle say what the meeting was and its main outcome.
+- Then tighten: merge duplicates, fold minor detail, drop chatter, keep the wording plain. Do not add
+  anything that was not said.
+"""
+
+FINAL_CHARS = 120000  # transcript characters sent to the tidy-up pass (the end of the meeting is kept)
+
+
 def build_prompt(board: dict, transcript: list[dict], context: list[dict] | None = None,
-                 preread: list[dict] | None = None) -> str:
-    return PROMPT.format(board=json.dumps(board, ensure_ascii=False), context=_lines(context or []),
-                         transcript=_lines(transcript), preread=format_preread(preread))
+                 preread: list[dict] | None = None, final: bool = False) -> str:
+    lines = _lines(transcript)
+    if final and len(lines) > FINAL_CHARS:
+        lines = "[…]\n" + lines[-FINAL_CHARS:].split("\n", 1)[-1]
+    text = PROMPT.format(board=json.dumps(board, ensure_ascii=False), context=_lines(context or []),
+                         transcript=lines, preread=format_preread(preread))
+    if final:
+        text = text.replace("{}CURRENT BOARD (JSON):".format(format_preread(preread)),
+                            WRAPUP + "\n" + format_preread(preread) + "CURRENT BOARD (JSON):", 1)
+        text = text.replace("EARLIER CONVERSATION (context only, already reflected on the board):\n(none)\n\n", "")
+        text = text.replace("NEW CONVERSATION (update the board for this):", "FULL MEETING TRANSCRIPT:")
+    return text
 
 
 def extract_json(text: str) -> dict:
@@ -183,7 +209,7 @@ class Agent:
     name = "agent"
 
     def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None,
-            preread: list[dict] | None = None) -> AgentResult:
+            preread: list[dict] | None = None, final: bool = False) -> AgentResult:
         raise NotImplementedError
 
 
@@ -196,12 +222,12 @@ class CommandAgent(Agent):
         return shutil.which(shlex.split(self.command)[0]) is not None
 
     def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None,
-            preread: list[dict] | None = None) -> AgentResult:
-        prompt = build_prompt(board, transcript, context, preread)
+            preread: list[dict] | None = None, final: bool = False) -> AgentResult:
+        prompt = build_prompt(board, transcript, context, preread, final)
         argv = [a.replace("{model}", self.model) for a in shlex.split(self.command)]
         argv = [prompt if a == "{prompt}" else a for a in argv]
         proc = subprocess.run(argv, input=prompt if self.stdin else None, capture_output=True, text=True,
-                              timeout=self.timeout)
+                              timeout=self.timeout * (3 if final else 1))
         if proc.returncode != 0:
             raise RuntimeError(f"{self.name} exited {proc.returncode}: {proc.stderr.strip()[:400]}")
         return parse_result(proc.stdout)
@@ -225,7 +251,9 @@ class HeuristicAgent(Agent):
                         re.I)
 
     def run(self, board: dict, transcript: list[dict], context: list[dict] | None = None,
-            preread: list[dict] | None = None) -> AgentResult:
+            preread: list[dict] | None = None, final: bool = False) -> AgentResult:
+        if final:  # nothing to tidy without a language model
+            return AgentResult(board=json.loads(json.dumps(board)), summary="")
         b = json.loads(json.dumps(board))
         secs = {s["id"]: s for s in b.get("sections", [])}
         if not b.get("sections") and transcript:

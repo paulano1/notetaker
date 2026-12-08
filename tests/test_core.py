@@ -162,3 +162,30 @@ def test_resolve_mics_errors_clearly(monkeypatch):
     assert sources.resolve_mics(["Ana=default", "Ben=usb", "Cy=2"]) == [("Ana", 2), ("Ben", 5), ("Cy", 2)]
     with pytest.raises(SystemExit, match="not found"):
         sources.resolve_mics(["Ana=9"])
+
+
+def test_wrap_up_rereads_the_whole_meeting(tmp_path):
+    from notetaker.agents import AgentResult, build_prompt
+
+    class Facilitator:
+        name = "fake"
+
+        def __init__(self):
+            self.calls = []
+
+        def run(self, board, transcript, context=None, preread=None, final=False):
+            self.calls.append((final, len(transcript)))
+            b = json.loads(json.dumps(board)) or {"title": "Plan", "sections": []}
+            if final:
+                b["sections"] = [{"id": "decisions", "title": "Decisions", "kind": "list",
+                                  "items": [{"id": "d1", "text": "Ship on Friday", "status": "decided"}]}]
+            return AgentResult(board=b, summary="tidy" if final else "step")
+
+    f = Facilitator()
+    s = Session(SessionConfig(name="w", root=tmp_path, batch_utterances=2, render=False), f)
+    s.run(iter([{"speaker": "A", "text": f"line {i}"} for i in range(5)]))
+    assert f.calls[-1] == (True, 5)  # one final pass over all five lines
+    assert s.board.history[-1].summary == "tidy"
+    assert s.board.current["sections"][0]["items"][0]["text"] == "Ship on Friday"
+    p = build_prompt({}, [{"speaker": "A", "text": "hi"}], None, None, final=True)
+    assert "THE MEETING HAS ENDED" in p and "FULL MEETING TRANSCRIPT" in p and "EARLIER CONVERSATION" not in p

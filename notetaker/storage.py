@@ -43,7 +43,9 @@ class S3Mirror:
     def _files(self, session: str):
         d = self.root / session
         for p in sorted(d.rglob("*")):
-            if p.is_file() and p.suffix not in SKIP:
+            rel = p.relative_to(d).parts
+            # hidden folders are scratch space (e.g. .manim render caches), not part of the session
+            if p.is_file() and p.suffix not in SKIP and not any(x.startswith(".") for x in rel):
                 yield p
 
     def push(self, session: str) -> int:

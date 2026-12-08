@@ -41,6 +41,7 @@ class SessionConfig:
     render: bool = True
     render_quality: str = "low_quality"
     fallback_to_heuristic: bool = True
+    wrapup: bool = True  # at the end, one pass over the whole transcript to make sure nothing was missed
     keep_on_source_error: bool = False  # e.g. mic unplugged: keep the session so people can type into the viewer
 
     @property
@@ -192,6 +193,33 @@ class Session:
             if buf and (ended or time.time() - first_at >= self.cfg.batch_seconds):
                 self.process(buf)
                 buf = []
+        self.wrap_up()
+
+    def wrap_up(self) -> None:
+        """Final tidy-up: the facilitator re-reads the whole meeting so decisions and actions said in passing land
+        on the board. Kept as its own history step; on failure the board simply stays as it was."""
+        if not self.cfg.wrapup or not self._context or getattr(self.agent, "name", "") == "heuristic":
+            return
+        self._set_status(state="wrapping up", error=None)
+        try:
+            res = self.agent.run(self.board.current, self._context, None, preread=self.preread or None, final=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[notetaker] wrap-up failed: {type(e).__name__}: {e}", file=sys.stderr)
+            self._set_status(state="ready")
+            return
+        with self._lock:
+            step = self.board.commit(res.board, summary=res.summary or "Final tidy-up of the board", transcript=[])
+            self.board.save(self.cfg.dir / "board.json")
+        if self.obsidian:
+            try:
+                self.obsidian.record_step(self.board, step, res.notes)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        from dataclasses import asdict
+        self.emit({"type": "step", "step": asdict(step)})
+        self._set_status(state="ready")
+        if self.cfg.render and any(step.diff.values()):
+            self._renders_q.put(step.index)
 
     def process(self, batch: list[dict]) -> None:
         """Run the agent on one batch of utterances and commit the revised board."""

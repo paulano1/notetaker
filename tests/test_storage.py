@@ -39,3 +39,13 @@ def test_mirror_uploads_changes_only_and_restores_lost_sessions(tmp_path):
     assert got == ["plan"]
     assert json.loads((fresh / "plan" / "board.json").read_text())["history"] == [1]
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_scratch_folders_are_not_mirrored(tmp_path):
+    from notetaker.storage import S3Mirror
+    d = tmp_path / "S"
+    (d / ".manim" / "texts").mkdir(parents=True)
+    (d / ".manim" / "texts" / "x.svg").write_text("cache")
+    (d / "board.json").write_text("{}")
+    m = S3Mirror(tmp_path, "b", "p/", client=object())
+    assert [p.name for p in m._files("S")] == ["board.json"]
