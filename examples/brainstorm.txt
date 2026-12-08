@@ -1,0 +1,14 @@
+# Two people brainstorming. Format: "Speaker: text" (one utterance per line)
+Ana: We should build a local first whiteboard that follows our conversations
+Ben: What if it listens and draws the ideas live while we talk?
+Ana: How do we keep the history navigable so we can go back later?
+Ben: Let's go with one Manim snapshot per step of the conversation
+Ana: One risk is rendering latency on older laptops
+Ben: Maybe we could reuse the agents already installed locally like Claude Code
+Ana: I'll prototype the Obsidian CLI sink tonight
+Ben: What about two people talking over each other?
+Ana: We could give each person their own microphone channel
+Ben: We decided the notes live in Obsidian so the graph view mirrors the board
+Ana: Should we support video calls too?
+Ben: I worry about privacy if any audio leaves the machine
+Ana: Let's keep everything local, no cloud transcription

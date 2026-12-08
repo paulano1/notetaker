@@ -1,0 +1,25 @@
+[project]
+name = "notetaker"
+version = "0.1.0"
+description = "Local-first live whiteboard: listens to a conversation, uses local agent CLIs to take Obsidian notes and drive a Manim idea board with navigable history."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+manim = ["manim>=0.18"]
+audio = ["faster-whisper>=1.0", "sounddevice>=0.4", "numpy"]
+dev = ["pytest"]
+
+[project.scripts]
+notetaker = "notetaker.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["notetaker*"]
+
+[tool.setuptools.package-data]
+notetaker = ["viewer/*"]
