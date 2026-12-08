@@ -123,3 +123,42 @@ def test_session_end_to_end_with_obsidian_files(tmp_path):
     assert zones["next"]["items"][0]["owner"] == "Ben"
     assert "## " in (vault / "Whiteboard/demo/demo.md").read_text()
     assert "- [ ] " in (vault / "Whiteboard/demo/demo – board.md").read_text()
+
+
+def test_source_failure_is_reported_and_session_keeps_taking_typed_input(tmp_path):
+    import threading
+
+    def broken():
+        yield {"speaker": "Ana", "text": "we should ship the onboarding checklist this week", "ts": 0}
+        raise RuntimeError("mic unplugged")
+
+    s = Session(SessionConfig(name="x", root=tmp_path, render=False, batch_utterances=1, keep_on_source_error=True),
+                HeuristicAgent())
+    t = threading.Thread(target=s.run, args=(broken(),), daemon=True)
+    t.start()
+    for _ in range(100):
+        if s.status.get("source_error"):
+            break
+        t.join(0.05)
+    assert "mic unplugged" in s.status["source_error"]
+    assert t.is_alive()  # still running: the viewer's text box can feed it
+    s.feed({"speaker": "Ben", "text": "I'll write the checklist draft by Friday", "ts": 0})
+    s.stop()
+    t.join(5)
+    assert not t.is_alive()
+    assert len(s.board.history) == 2
+
+
+def test_resolve_mics_errors_clearly(monkeypatch):
+    import pytest
+    from notetaker import sources
+
+    monkeypatch.setattr(sources, "input_devices", lambda: [])
+    with pytest.raises(SystemExit, match="No microphone found"):
+        sources.resolve_mics(["Me=default"])
+    devs = [{"index": 2, "name": "MacBook Pro Microphone", "channels": 1, "default": True},
+            {"index": 5, "name": "USB Audio", "channels": 1, "default": False}]
+    monkeypatch.setattr(sources, "input_devices", lambda: devs)
+    assert sources.resolve_mics(["Ana=default", "Ben=usb", "Cy=2"]) == [("Ana", 2), ("Ben", 5), ("Cy", 2)]
+    with pytest.raises(SystemExit, match="not found"):
+        sources.resolve_mics(["Ana=9"])

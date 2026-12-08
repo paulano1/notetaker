@@ -28,6 +28,22 @@ DEFAULTS = {
     "batch": 4,
     "batch_seconds": 20,
     "path": None,               # PATH to use when launched from the menu bar (Finder gives a minimal one)
+    "agents": {},               # extra harnesses: {"devin": {"cmd": "devin -p {prompt}"}} (see agents.harnesses)
+    # ---- phone remote (notetaker remote): registered devices drive the Mac over a private network
+    "remote": {
+        "network": None,         # "tailscale" | "custom" (set by `notetaker remote setup ...`)
+        "bind": "127.0.0.1",     # keep loopback behind tailscale serve / a reverse proxy
+        "port": 8770,
+        "url": None,             # how devices reach the hub, e.g. https://mac.tail1234.ts.net
+        "app_url": None,         # the phone app (e.g. your Vercel deployment); defaults to `url`
+        "origins": [],           # extra web origins allowed to call the hub
+        "allowed_ips": [],       # CIDRs allowed to connect directly (custom networks, when bind is not loopback)
+        "identity_header": None, # header set by your proxy with the user's identity (Tailscale-User-Login…)
+        "allowed_identities": [],# if set, only these identities (e.g. you@github) may use the hub
+        "tls_cert": None,        # serve HTTPS directly (custom networks without a TLS proxy)
+        "tls_key": None,
+        "autostart": False,      # menu-bar app starts the hub on launch
+    },
 }
 
 
@@ -36,11 +52,13 @@ def config_path() -> Path:
 
 
 def load() -> dict:
-    cfg = dict(DEFAULTS)
+    cfg = json.loads(json.dumps(DEFAULTS))  # deep copy
     p = config_path()
     if p.exists():
         try:
-            cfg.update({k: v for k, v in json.loads(p.read_text()).items() if v is not None})
+            data = json.loads(p.read_text())
+            cfg.update({k: v for k, v in data.items() if v is not None and k != "remote"})
+            cfg["remote"] = {**DEFAULTS["remote"], **{k: v for k, v in (data.get("remote") or {}).items()}}
         except json.JSONDecodeError as e:
             raise SystemExit(f"{p} is not valid JSON: {e}")
     return cfg

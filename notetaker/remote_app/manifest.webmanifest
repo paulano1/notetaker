@@ -1,0 +1,11 @@
+{
+  "name": "Notetaker",
+  "short_name": "Notetaker",
+  "description": "Live whiteboard remote for your Mac",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f1ea",
+  "theme_color": "#1f2933",
+  "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}]
+}

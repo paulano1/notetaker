@@ -239,9 +239,10 @@ def _span(sec: dict) -> int:
     return 1
 
 
-def layout_board(board: dict) -> dict:
+def layout_board(board: dict, cols: int = COLS) -> dict:
+    """Lay the board out in `cols` columns (3 for a screen or video, 1 for a phone)."""
     o = _Out()
-    width = MARGIN * 2 + COLS * COL_W + (COLS - 1) * GAP
+    width = MARGIN * 2 + cols * COL_W + (cols - 1) * GAP
     _paragraph(o, "title", MARGIN, MARGIN, width - 2 * MARGIN, board.get("title", ""), 0.62, INK, bold=True)
     th = len(wrap(board.get("title", ""), width - 2 * MARGIN, 0.62)) * 0.62 * LH
     if board.get("subtitle"):
@@ -249,10 +250,10 @@ def layout_board(board: dict) -> dict:
     top = MARGIN + th + 0.45
     o.line("title", MARGIN, top - 0.22, width - MARGIN, top - 0.22, color=INK, sw=2.5)
 
-    heights = [top] * COLS
+    heights = [top] * cols
     for sec in board.get("sections", []):
-        span = min(_span(sec), COLS)
-        best = min(range(COLS - span + 1), key=lambda c: (max(heights[c:c + span]), c))
+        span = min(_span(sec), cols)
+        best = min(range(cols - span + 1), key=lambda c: (max(heights[c:c + span]), c))
         x = MARGIN + best * (COL_W + GAP)
         y = max(heights[best:best + span])
         w = span * COL_W + (span - 1) * GAP
@@ -270,3 +271,36 @@ def layout_board(board: dict) -> dict:
             heights[c] = y + h + GAP
     height = max(max(heights) - GAP + MARGIN, top + 2)
     return {"w": round(width, 3), "h": round(height, 3), "bg": BOARD_BG, "prims": o.prims}
+
+
+def layout_svg(layout: dict, scale: float = 100.0, font: str = "-apple-system, 'Helvetica Neue', Inter, sans-serif") -> str:
+    """Standalone SVG of a laid-out board (same drawing as the viewers)."""
+    from html import escape
+
+    def n(v: float) -> int:
+        return round(v * scale)
+
+    dash, arrow = ' stroke-dasharray="15 10"', ' marker-end="url(#arrow)"'  # (no backslashes in f-strings: py3.10)
+
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {n(layout["w"])} {n(layout["h"])}" '
+           f'width="{n(layout["w"]) // 2}" height="{n(layout["h"]) // 2}" font-family="{escape(font)}">',
+           f'<rect width="100%" height="100%" fill="{layout["bg"]}"/>',
+           '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" '
+           'orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="context-stroke"/></marker></defs>']
+    for p in layout["prims"]:
+        if p["t"] == "text":
+            fit = (f' textLength="{n(p["maxw"])}" lengthAdjust="spacingAndGlyphs"'
+                   if p.get("maxw") and len(p["text"]) * p["size"] * 0.55 > p["maxw"] else "")
+            out.append(f'<text x="{n(p["x"])}" y="{n(p["y"] + p["size"] * 0.92)}" font-size="{n(p["size"])}" '
+                       f'fill="{p["color"]}" font-weight="{700 if p.get("bold") else 400}" '
+                       f'font-style="{"italic" if p.get("italic") else "normal"}"{fit}>{escape(p["text"])}</text>')
+        elif p["t"] == "rect":
+            out.append(f'<rect x="{n(p["x"])}" y="{n(p["y"])}" width="{n(p["w"])}" height="{n(p["h"])}" rx="{n(p["r"])}" '
+                       f'fill="{p["fill"]}" stroke="{p["stroke"]}" stroke-width="{n(p["sw"] * 0.03)}"'
+                       f'{dash if p.get("dash") else ""}/>')
+        else:
+            out.append(f'<line x1="{n(p["x1"])}" y1="{n(p["y1"])}" x2="{n(p["x2"])}" y2="{n(p["y2"])}" stroke="{p["color"]}" '
+                       f'stroke-width="{n(p["sw"] * 0.03)}"{arrow if p.get("arrow") else ""}'
+                       f'{dash if p.get("dash") else ""}/>')
+    out.append("</svg>")
+    return "\n".join(out)

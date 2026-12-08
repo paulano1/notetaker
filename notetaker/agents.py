@@ -239,11 +239,35 @@ class HeuristicAgent(Agent):
         return t[:1].upper() + t[1:]
 
 
-def make_agent(name: str, command: str | None = None, model: str = "llama3.1", timeout: float = 240.0) -> Agent:
+def harnesses(custom: dict | None = None) -> dict[str, tuple[str, bool]]:
+    """Built-in presets plus harnesses from config.json → "agents", e.g.
+    {"devin": {"cmd": "devin -p {prompt}"}} or {"mine": {"cmd": "my-agent --json", "stdin": true}}.
+    A harness is any command that takes the prompt (stdin, or {prompt} as an argument) and prints the board JSON."""
+    out = dict(PRESETS)
+    for name, spec in (custom or {}).items():
+        cmd = spec if isinstance(spec, str) else spec.get("cmd")
+        if cmd:
+            stdin = "{prompt}" not in cmd if isinstance(spec, str) else spec.get("stdin", "{prompt}" not in cmd)
+            out[name] = (cmd, bool(stdin))
+    return out
+
+
+def available_harnesses(custom: dict | None = None) -> list[dict]:
+    rows = [{"name": n, "command": c, "available": CommandAgent(c, stdin=s).available()}
+            for n, (c, s) in harnesses(custom).items()]
+    return rows + [{"name": "heuristic", "command": "(built in, offline keyword sorter)", "available": True}]
+
+
+def make_agent(name: str, command: str | None = None, model: str = "llama3.1", timeout: float = 240.0,
+               custom: dict | None = None) -> Agent:
     if name == "heuristic":
         return HeuristicAgent()
     if command:
         return CommandAgent(command, stdin="{prompt}" not in command, model=model, timeout=timeout, name=name)
+    presets = harnesses(custom)
+    if name in presets:
+        cmd, stdin = presets[name]
+        return CommandAgent(cmd, stdin=stdin, model=model, timeout=timeout, name=name)
     if name in PRESETS:
         cmd, stdin = PRESETS[name]
         return CommandAgent(cmd, stdin=stdin, model=model, timeout=timeout, name=name)
@@ -253,4 +277,4 @@ def make_agent(name: str, command: str | None = None, model: str = "llama3.1", t
             if isinstance(a, CommandAgent) and a.available():
                 return a
         return HeuristicAgent()
-    raise ValueError(f"unknown agent '{name}' (use {', '.join([*PRESETS, 'auto', 'heuristic'])} or --agent-cmd)")
+    raise ValueError(f"unknown agent '{name}' (use {', '.join([*presets, 'auto', 'heuristic'])} or --agent-cmd)")

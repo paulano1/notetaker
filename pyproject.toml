@@ -10,6 +10,7 @@ dependencies = []
 manim = ["manim>=0.18"]
 audio = ["faster-whisper>=1.0", "sounddevice>=0.4", "numpy"]
 mac = ["rumps>=0.4; sys_platform == 'darwin'"]
+remote = ["qrcode[pil]>=7", "numpy"]
 dev = ["pytest"]
 
 [project.scripts]
@@ -23,4 +24,4 @@ build-backend = "setuptools.build_meta"
 include = ["notetaker*"]
 
 [tool.setuptools.package-data]
-notetaker = ["viewer/*"]
+notetaker = ["viewer/*", "remote_app/*"]

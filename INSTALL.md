@@ -71,7 +71,8 @@ vault, `Whiteboard/install-check/` should contain the meeting log and `install-c
 - Look for **✎** in the menu bar. **Start listening** asks for a session name, then records from the
   microphones in `config.json` → `mics`. macOS asks for microphone permission the first time.
 - For two people, set one entry per person: `"mics": ["Ana=1", "Ben=3"]`. List device numbers with
-  `~/.notetaker/venv/bin/python -m sounddevice`.
+  `notetaker mics`. If it says no microphone was found, connect one first; the menu bar offers a typed
+  session instead.
 - **Recent boards** reopens any past session with its full timeline.
 - Logs are in `~/.notetaker/logs/`.
 
@@ -82,6 +83,7 @@ vault, `Whiteboard/install-check/` should contain the meeting log and `install-c
 | `pangocairo` / `cairo` errors while installing manim | `brew install cairo pango pkg-config`, then re-run `./install.sh` |
 | Menu bar shows ✎ but sessions say "agent not found" | the app's PATH is in `config.json` → `path`; add the folder that holds the agent (`dirname $(command -v claude)`), or re-run `./install.sh` from a terminal where the agent works |
 | No ✎ in the menu bar | `open ~/Applications/Notetaker.app`, then check `~/.notetaker/logs/menubar.log` |
+| "No microphone found" | `notetaker mics` lists no inputs: plug in a mic/headset (a Mac Studio or Mac mini has none built in) |
 | Microphone gives nothing | System Settings → Privacy & Security → Microphone: allow Notetaker (or Terminal) |
 | Notes don't appear in Obsidian | check `vault` in `config.json` points at the vault folder (the one that contains `.obsidian/`) |
 | Uninstall | `./install.sh --uninstall` (keeps `~/.notetaker/sessions` and the config) |

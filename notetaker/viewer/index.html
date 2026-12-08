@@ -63,6 +63,7 @@
 <header>
   <h1 id="title">Whiteboard</h1>
   <span id="status" class="pill">connecting…</span>
+  <span id="source" class="pill" style="display:none"></span>
   <span class="spacer"></span>
   <span style="color:var(--muted)"><kbd>←</kbd><kbd>→</kbd> step · <kbd>L</kbd> live · <kbd>Space</kbd> replay</span>
   <select id="mode" title="Board renderer">
@@ -120,8 +121,17 @@ async function load() {
 function setStatus(st) {
   const el = $("status");
   el.className = "pill " + (st.error ? "error" : st.state);
-  el.textContent = `${st.agent} · ${st.state}` + (st.error ? " (fell back)" : "");
+  el.textContent = `${st.agent} · ${st.state}` + (st.error ? " (agent failed, used fallback)" : "");
   el.title = st.error || "";
+  const src = $("source");
+  src.style.display = st.source || st.source_error ? "" : "none";
+  src.className = "pill" + (st.source_error ? " error" : "");
+  src.textContent = st.source_error ? `⚠ ${st.source_error} — you can still type on the right` : (st.source || "");
+  src.title = st.source_error || "";
+  if (!S.history.length) $("empty").textContent = st.source_error ? "The transcript source stopped. Type on the right to keep going."
+    : /listening/.test(st.source || "") ? "Listening… the board appears after the first few sentences."
+    : /loading/.test(st.source || "") ? "Loading the speech model (first time can take a minute)…"
+    : "Waiting for the conversation to start… type on the right to add to it.";
 }
 
 function addLive(u, pending = true) {
@@ -180,11 +190,12 @@ function draw(animate) {
 
 function maybeStop() { if (S.sel >= S.history.length - 1) { S.playing = false; $("play").classList.remove("on"); } }
 
+const n = (v) => Math.round(v * 100);
 function drawSvg(step, animate) {
   const svg = $("svg");
   const L = step.layout;
   if (!L) { svg.innerHTML = ""; return; }
-  svg.setAttribute("viewBox", `0 0 ${L.w} ${L.h}`);
+  svg.setAttribute("viewBox", `0 0 ${n(L.w)} ${n(L.h)}`);
   svg.style.background = L.bg;
   const d = step.diff || {};
   const keyToGroup = (k) => k.startsWith("links:") ? "link:" + k.slice(6) : k.startsWith("columns:") ? k : k;
@@ -198,16 +209,16 @@ function drawSvg(step, animate) {
     out += `<g data-g="${esc(g)}" class="${isAdded ? "added" : ""} ${isChanged ? "changed" : ""}">`;
     for (const p of prims) {
       if (p.t === "text") {
-        out += `<text x="${p.x}" y="${p.y + p.size * 0.92}" font-size="${p.size}" fill="${p.color}"
+        out += `<text x="${n(p.x)}" y="${n(p.y + p.size * 0.92)}" font-size="${n(p.size)}" fill="${p.color}"
           font-weight="${p.bold ? 700 : 400}" font-style="${p.italic ? "italic" : "normal"}"
-          ${p.maxw && p.text.length * p.size * 0.55 > p.maxw ? `textLength="${p.maxw}" lengthAdjust="spacingAndGlyphs"` : ""}
+          ${p.maxw && p.text.length * p.size * 0.55 > p.maxw ? `textLength="${n(p.maxw)}" lengthAdjust="spacingAndGlyphs"` : ""}
           >${esc(p.text)}</text>`;
       } else if (p.t === "rect") {
-        out += `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="${p.r}" fill="${p.fill}"
-          stroke="${p.stroke}" stroke-width="${p.sw * 0.03}" ${p.dash ? 'stroke-dasharray="0.15 0.1"' : ""}/>`;
+        out += `<rect x="${n(p.x)}" y="${n(p.y)}" width="${n(p.w)}" height="${n(p.h)}" rx="${n(p.r)}" fill="${p.fill}"
+          stroke="${p.stroke}" stroke-width="${n(p.sw * 0.03)}" ${p.dash ? 'stroke-dasharray="15 10"' : ""}/>`;
       } else {
-        out += `<line x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}" stroke="${p.color}" stroke-width="${p.sw * 0.03}"
-          ${p.arrow ? 'marker-end="url(#arrow)"' : ""} ${p.dash ? 'stroke-dasharray="0.15 0.1"' : ""}/>`;
+        out += `<line x1="${n(p.x1)}" y1="${n(p.y1)}" x2="${n(p.x2)}" y2="${n(p.y2)}" stroke="${p.color}" stroke-width="${n(p.sw * 0.03)}"
+          ${p.arrow ? 'marker-end="url(#arrow)"' : ""} ${p.dash ? 'stroke-dasharray="15 10"' : ""}/>`;
       }
     }
     out += `</g>`;
@@ -260,7 +271,8 @@ $("say").onsubmit = async (e) => {
 };
 
 const es = new EventSource("/events");
-es.onopen = () => {};
+let lostConnection = false;
+es.onopen = () => { if (lostConnection) return location.reload(); fetch("/api/state").then((r) => r.json()).then((st) => setStatus(st.status)).catch(() => {}); };
 es.onmessage = (m) => {
   const ev = JSON.parse(m.data);
   if (ev.type === "status") setStatus(ev.status);
@@ -274,7 +286,7 @@ es.onmessage = (m) => {
     if (ev.render.index === S.sel) draw(true); else drawTimeline();
   }
 };
-es.onerror = () => { $("status").textContent = "disconnected"; $("status").className = "pill error"; };
+es.onerror = () => { lostConnection = true; $("status").textContent = "disconnected (session ended?)"; $("status").className = "pill error"; };
 load();
 </script>
 </body>

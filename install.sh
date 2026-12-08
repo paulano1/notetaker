@@ -61,7 +61,7 @@ say "Creating virtualenv in $VENV"
 mkdir -p "$HOME_DIR"
 [ -x "$VENV/bin/python" ] || "$PY" -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip setuptools wheel
-EXTRAS="manim,mac"
+EXTRAS="manim,mac,remote"
 [ "$AUDIO" = 1 ] && EXTRAS="$EXTRAS,audio"
 say "Installing notetaker[$EXTRAS] (Manim takes a minute the first time)"
 "$VENV/bin/python" -m pip install -q -e "$REPO[$EXTRAS]"
@@ -133,6 +133,8 @@ export PATH="$LOGIN_PATH"
 exec "$VENV/bin/python" -m notetaker menubar >> "$HOME_DIR/logs/menubar.log" 2>&1
 SHEOF
 chmod +x "$APP/Contents/MacOS/Notetaker"
+# ad-hoc signature: gives the bundle a stable identity so macOS can grant it microphone access
+codesign --force --sign - "$APP" >/dev/null 2>&1 || warn "could not sign $APP (microphone permission may not stick)"
 mkdir -p "$HOME_DIR/logs"
 
 if [ "$LOGIN" = 1 ]; then
@@ -154,6 +156,7 @@ fi
 # ---------------------------------------------------------------- check + launch
 say "Checking"
 PATH="$LOGIN_PATH" "$VENV/bin/notetaker" agents || true
+[ "$AUDIO" = 1 ] && { "$VENV/bin/notetaker" mics || true; }
 pkill -f "notetaker menubar" 2>/dev/null || true
 open "$APP"
 say "Done. Look for ✎ in the menu bar. CLI: ~/.local/bin/notetaker (config: $HOME_DIR/config.json)"

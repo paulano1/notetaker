@@ -41,6 +41,7 @@ class SessionConfig:
     render: bool = True
     render_quality: str = "low_quality"
     fallback_to_heuristic: bool = True
+    keep_on_source_error: bool = False  # e.g. mic unplugged: keep the session so people can type into the viewer
 
     @property
     def dir(self) -> Path:
@@ -65,7 +66,8 @@ class Session:
         self._utts: queue.Queue = queue.Queue()
         self._renders_q: queue.Queue = queue.Queue()
         self._fallback = HeuristicAgent()
-        self.status = {"agent": getattr(self.agent, "name", "agent"), "state": "idle", "error": None}
+        self.status = {"agent": getattr(self.agent, "name", "agent"), "state": "idle", "error": None,
+                       "source": None, "source_error": None}
         self._lock = threading.Lock()
         self._context: list[dict] = [u for st in self.board.history for u in st.transcript]
 
@@ -89,6 +91,9 @@ class Session:
             from dataclasses import asdict
             return {"session": self.cfg.name, "status": self.status, "renders": self.renders,
                     "history": [asdict(s) for s in self.board.history]}
+
+    def set_source_status(self, text: str | None, error: str | None = None) -> None:
+        self._set_status(source=text, source_error=error)
 
     def _set_status(self, **kw) -> None:
         self.status.update(kw)
@@ -115,8 +120,13 @@ class Session:
             try:
                 for u in source:
                     self.feed(u)
-            finally:
-                self._utts.put(_END)
+            except BaseException as e:  # noqa: BLE001 - a broken mic must never vanish silently
+                msg = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
+                print(f"[notetaker] transcript source failed: {msg}", file=sys.stderr)
+                self.set_source_status("stopped", error=msg)
+                if self.cfg.keep_on_source_error:
+                    return  # the viewer's text box still feeds the session; stop() ends it
+            self._utts.put(_END)
 
         src = threading.Thread(target=pump, name="source", daemon=True)
         src.start()
@@ -193,7 +203,7 @@ class Session:
                 traceback.print_exc()
         from dataclasses import asdict
         self.emit({"type": "step", "step": asdict(step)})
-        self._set_status(state="listening")
+        self._set_status(state="ready")
         if self.cfg.render and any(step.diff.values()):
             self._renders_q.put(step.index)
 

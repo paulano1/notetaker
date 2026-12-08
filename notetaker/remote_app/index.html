@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2933">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Notetaker">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+<title>Notetaker</title>
+</head>
+<body>
+<div id="app">
+
+  <section id="v-pair" class="view" hidden>
+    <div class="center">
+      <img src="icon.svg" alt="" class="logo">
+      <h1>Register this device</h1>
+      <p class="muted" id="pairHub"></p>
+      <label>Device name<input id="pairName" maxlength="40" autocomplete="off"></label>
+      <button id="pairBtn" class="primary">Register</button>
+      <p class="err" id="pairErr"></p>
+    </div>
+  </section>
+
+  <section id="v-locked" class="view" hidden>
+    <div class="center">
+      <img src="icon.svg" alt="" class="logo">
+      <h1>Not registered</h1>
+      <p class="muted">This device isn't paired with the Mac yet. On the Mac, choose <b>✎ → Phone remote → Pair a device…</b>
+        (or run <code>notetaker remote pair</code>) and open the link or scan the QR code here.</p>
+      <p class="err" id="lockedErr"></p>
+    </div>
+  </section>
+
+  <section id="v-home" class="view" hidden>
+    <header class="bar"><h1>Notetaker <span class="muted" id="hubName"></span></h1><button id="menuBtn" class="icon" aria-label="Settings">⋯</button></header>
+    <div class="scroll pad">
+      <div class="card">
+        <h2>New session</h2>
+        <label>What's it about?<input id="newName" maxlength="60" autocomplete="off" placeholder="e.g. Pricing plan"></label>
+        <label>Facilitator<select id="newHarness"></select></label>
+        <button id="startBtn" class="primary">Start</button>
+        <p class="err" id="startErr"></p>
+      </div>
+      <h2 class="list-h">Boards</h2>
+      <div id="sessions"></div>
+    </div>
+  </section>
+
+  <section id="v-session" class="view" hidden>
+    <header class="bar">
+      <button id="backBtn" class="icon" aria-label="Back">‹</button>
+      <div class="title"><h1 id="sTitle"></h1><span id="sStatus" class="pill"></span></div>
+      <button id="sMenuBtn" class="icon" aria-label="More">⋯</button>
+    </header>
+    <nav class="tabs"><button data-tab="board" class="on">Board</button><button data-tab="said">Transcript</button><button data-tab="steps">History</button></nav>
+    <div class="scroll" id="tab-board"><svg id="svg"></svg><p class="empty muted" id="empty">The board appears after the first few sentences.</p></div>
+    <div class="scroll pad" id="tab-said" hidden><div id="said"></div></div>
+    <div class="scroll pad" id="tab-steps" hidden><div id="steps"></div></div>
+    <footer class="dock" id="dock">
+      <div class="meter"><i id="level"></i></div>
+      <form id="say" autocomplete="off"><input id="sayText" placeholder="Type to add…" enterkeyhint="send"><button class="icon" aria-label="Send">↑</button></form>
+      <button id="micBtn" class="mic" aria-label="Start listening"><span>🎙</span></button>
+      <p class="muted small" id="micNote">Speaking as <a href="#" id="speakerLink"></a></p>
+    </footer>
+  </section>
+
+  <dialog id="sheet"><div id="sheetBody"></div><button class="ghost" id="sheetClose">Close</button></dialog>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

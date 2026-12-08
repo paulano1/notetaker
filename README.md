@@ -63,7 +63,7 @@ and notes going into your vault:
 notetaker run mic --mic Ana=1 --mic Ben=3 --agent claude --vault ~/Obsidian/Main --open
 ```
 
-Run `python -m sounddevice` to list device numbers. One mic is fine too (`--mic Room=default`). Every utterance
+Run `notetaker mics` to list device numbers (a device can also be named by part of its name, e.g. `--mic Ana=usb`). One mic is fine too (`--mic Room=default`). Every utterance
 is then labelled with that one name.
 
 Other inputs:
@@ -113,6 +113,45 @@ templates are in `notetaker/obsidian.py` (`DEFAULT_TEMPLATES`) in case your CLI 
 Transcription, the board, rendering and notes all stay on your machine. The agent is the one exception:
 `claude`, `codex` and `gemini` send the batch of transcript and the current board to their provider. Use
 `--agent ollama` (or any local model CLI) to keep everything offline.
+
+## Phone remote (your phone as the mic and the screen)
+
+Run the board from your phone while your Mac does the work: speech-to-text (Whisper), the facilitator
+(Claude Code on your own subscription, or any other harness), Obsidian notes and Manim clips. The Mac serves the
+phone app itself, so nothing is hosted publicly: audio and boards stay on your private network.
+
+**On a tailnet** (Tailscale, with MagicDNS and HTTPS certificates enabled in the admin console):
+
+```bash
+notetaker remote setup tailscale --only-me   # publishes the hub with `tailscale serve`; only your login may use it
+notetaker remote                             # run the hub (or ✎ → Phone remote → Start phone hub)
+notetaker remote pair                        # one-time link + QR code: open it on the phone, tap Register
+```
+
+Then on the phone: Share → **Add to Home Screen**. Start a session, tap 🎙, talk. Each phone labels what it hears
+with its own name, so two people with two phones get speaker labels for free.
+
+**On any other network** (WireGuard, Headscale, a company VPN, a LAN): put the hub behind your TLS proxy, or let it
+serve HTTPS itself. Phones only allow the microphone on `https://` pages.
+
+```bash
+notetaker remote setup custom --url https://notes.corp.example --identity-header X-Forwarded-User --allow-identity ana
+notetaker remote setup custom --url https://192.168.1.20:8770 --bind 0.0.0.0 --allow 192.168.1.0/24 \
+    --tls-cert ~/certs/mac.pem --tls-key ~/certs/mac-key.pem
+```
+
+**Devices**: `notetaker remote devices` lists them, `notetaker remote revoke <id|name>` removes one (or ✎ → Phone
+remote → Registered devices). Pairing codes are single-use and expire in 10 minutes. Device secrets are stored
+hashed in `~/.notetaker/remote/`. Every request must come from an allowed network, carry the proxy's identity
+header when one is configured, come from the hub's own origin and carry a registered device token. Repeated
+failures lock the client out for 15 minutes.
+
+**Harnesses**: the phone picks the facilitator per session. Besides the built-in presets (`claude`, `codex`,
+`gemini`, `ollama`), add any command that reads the prompt and prints the board JSON to `~/.notetaker/config.json`:
+
+```json
+"agents": { "devin": { "cmd": "devin -p {prompt}" }, "mine": { "cmd": "my-agent --json", "stdin": true } }
+```
 
 ## Session folder
 

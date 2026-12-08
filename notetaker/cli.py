@@ -4,6 +4,8 @@
   notetaker view   – browse a finished session's history
   notetaker render – (re)render Manim clips for a session
   notetaker agents – show which local agent CLIs were found
+  notetaker mics   – list microphones
+  notetaker remote – phone remote: hub, network setup, device pairing
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from .agents import PRESETS, CommandAgent, HeuristicAgent, make_agent
+from .agents import CommandAgent, HeuristicAgent, available_harnesses, make_agent
 from .obsidian import ObsidianSink
 from .session import Session, SessionConfig
 from . import config as user_config
@@ -33,11 +35,147 @@ def _manim_available() -> bool:
         return False
 
 
+def cmd_mics(args) -> int:
+    try:
+        devices = sources.input_devices()
+    except ImportError:
+        raise SystemExit("needs the audio extra: pip install 'notetaker[audio]'")
+    if args.json:
+        import json
+        print(json.dumps(devices))
+        return 0
+    if not devices:
+        print("  no microphone found (connect one, or use `notetaker run browser` and type)")
+    for d in devices:
+        print(f"  {d['index']:3}  {d['name']}{'   (default)' if d['default'] else ''}")
+    print("  use as --mic NAME=NUMBER, or in config.json: \"mics\": [\"Ana=NUMBER\", \"Ben=NUMBER\"]")
+    return 0
+
+
+def _tailscale() -> str | None:
+    for c in (shutil.which("tailscale"), "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+        if c and Path(c).exists():
+            return c
+    return None
+
+
+def cmd_remote(args) -> int:
+    import json
+    import subprocess
+    from . import remote
+
+    cfg = user_config.load()
+    r = cfg["remote"]
+    reg = remote.Registry()
+    action = args.action
+    if action == "serve":
+        if args.port:
+            r["port"] = args.port
+        httpd = remote.serve(remote.Hub(cfg), r)
+        scheme = "https" if r.get("tls_cert") else "http"
+        print(f"[remote] hub on {scheme}://{r['bind']}:{r['port']} · devices reach it at {r.get('url') or '(run `notetaker remote setup`)'}"
+              f" · network: {r.get('network') or 'this Mac only'} · {len(reg.devices())} registered device(s)",
+              file=sys.stderr)
+
+        def bye(*_a):
+            print("[remote] stopping: finishing live sessions…", file=sys.stderr)
+            threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+        signal.signal(signal.SIGINT, bye)
+        signal.signal(signal.SIGTERM, bye)
+        httpd.serve_forever()
+        httpd.hub.stop_all()
+        return 0
+    if action == "setup":
+        if args.network == "tailscale":
+            ts = _tailscale()
+            if not ts:
+                raise SystemExit("Tailscale is not installed: https://tailscale.com/download")
+            st = subprocess.run([ts, "status", "--json"], capture_output=True, text=True)
+            try:
+                info = json.loads(st.stdout)
+            except ValueError:
+                info = {}
+            if info.get("BackendState") != "Running":
+                raise SystemExit("Tailscale is not connected: open Tailscale and log in, then run this again.")
+            dns = (info.get("Self") or {}).get("DNSName", "").rstrip(".")
+            if not dns:
+                raise SystemExit("could not read this Mac's tailnet name from `tailscale status`")
+            p = subprocess.run([ts, "serve", "--bg", "--https=443", f"http://127.0.0.1:{r['port']}"],
+                               capture_output=True, text=True)
+            if p.returncode != 0:
+                raise SystemExit(f"`tailscale serve` failed (HTTPS certificates must be enabled for your tailnet "
+                                 f"in the admin console → DNS):\n{p.stderr.strip() or p.stdout.strip()}")
+            r.update(network="tailscale", bind="127.0.0.1", url=f"https://{dns}", identity_header=None)
+            if args.only_me:
+                uid = str((info.get("Self") or {}).get("UserID", ""))
+                me = ((info.get("User") or {}).get(uid) or {}).get("LoginName")
+                if not me:
+                    raise SystemExit("could not read your Tailscale login to restrict access; use --allow-identity")
+                r["allowed_identities"] = [me]
+        else:
+            if not args.url:
+                raise SystemExit("custom networks need --url: the HTTPS address devices will use, e.g. https://notes.lan:8770")
+            if not args.url.startswith("https://"):
+                print("[remote] warning: phones only allow the microphone on https:// pages; put a TLS proxy in "
+                      "front or pass --tls-cert/--tls-key", file=sys.stderr)
+            r.update(network="custom", url=args.url.rstrip("/"))
+            if args.bind:
+                r["bind"] = args.bind
+            if args.allow:
+                r["allowed_ips"] = args.allow
+            if args.identity_header:
+                r["identity_header"] = args.identity_header
+            if args.tls_cert:
+                r["tls_cert"], r["tls_key"] = args.tls_cert, args.tls_key
+            if r["bind"] not in ("127.0.0.1", "::1") and not r.get("allowed_ips"):
+                raise SystemExit("listening beyond this Mac needs --allow CIDR (e.g. --allow 192.168.1.0/24) so only "
+                                 "your network can connect")
+        if args.allow_identity:
+            r["allowed_identities"] = args.allow_identity
+        cfg["remote"] = r
+        user_config.save(cfg)
+        print(f"[remote] devices will reach the hub at {r['url']} ({r['network']}). "
+              f"Next: `notetaker remote` (or the menu bar), then `notetaker remote pair`.")
+        return 0
+    if action == "pair":
+        code = reg.new_pairing(args.name)
+        link = remote.pairing_link(cfg, code)
+        print(f"Open this on the device within 10 minutes (single use):\n\n  {link}\n")
+        try:
+            import qrcode
+            qr = qrcode.QRCode(border=1)
+            qr.add_data(link)
+            qr.print_ascii(invert=True)
+            if args.png:
+                qrcode.make(link).save(args.png)
+        except ImportError:
+            print("(pip install qrcode to get a QR code here)")
+        if not r.get("url"):
+            print("note: no network set up yet, so only this Mac can open the link: run `notetaker remote setup ...`")
+        return 0
+    if action == "devices":
+        devs = reg.devices()
+        if not devs:
+            print("  no registered devices (run `notetaker remote pair`)")
+        for k, d in devs.items():
+            print(f"  {k}  {d['name']:20} {d.get('identity') or '':24} last seen {time.ctime(d.get('last_seen', 0))}")
+        return 0
+    if action == "revoke":
+        gone = reg.revoke(args.device)
+        print(f"  revoked {', '.join(gone)}" if gone else f"  no device {args.device!r}")
+        return 0 if gone else 1
+    if action == "status":
+        print(json.dumps({**r, "devices": len(reg.devices())}, indent=2))
+        return 0
+    return 1
+
+
 def cmd_agents(_args) -> int:
-    for name, (cmd, _) in PRESETS.items():
-        exe = cmd.split()[0]
-        where = shutil.which(exe)
-        print(f"  {name:8} {'✓ ' + where if where else '✗ not found'}")
+    for h in available_harnesses(user_config.load().get("agents")):
+        exe = h["command"].split()[0]
+        where = shutil.which(exe) if h["name"] != "heuristic" else "built in"
+        print(f"  {h['name']:8} {'✓ ' + where if h['available'] else '✗ not found'}")
     print(f"  {'obsidian':8} {'✓ ' + shutil.which('obsidian') if shutil.which('obsidian') else '✗ not found (notes are written to the vault folder directly)'}")
     print(f"  {'manim':8} {'✓' if _manim_available() else '✗ pip install manim (viewer falls back to its live sketch)'}")
     print(f"  {'ffmpeg':8} {'✓' if shutil.which('ffmpeg') else '✗ needed by manim'}")
@@ -45,14 +183,17 @@ def cmd_agents(_args) -> int:
     return 0
 
 
-def _source(args):
+def _source(args, session: Session | None = None):
     s = args.source
     if s == "stdin":
         return sources.stdin_source()
     if s == "mic":
+        on_status = (lambda text: session.set_source_status("mic · " + text)) if session else None
         return sources.mic_source(args.mic or args.default_mics, model=args.whisper_model,
-                                  chunk_seconds=args.chunk_seconds)
+                                  chunk_seconds=args.chunk_seconds, on_status=on_status)
     if s == "browser":  # only the viewer's text box / POST /api/utterance
+        if session:
+            session.set_source_status("type into the box on the right")
         return iter(threading.Event().wait, True)
     if s.startswith("file:"):
         return sources.file_source(Path(s[5:]), pace=args.pace)
@@ -64,7 +205,8 @@ def _source(args):
 
 def cmd_run(args) -> int:
     name = args.name or time.strftime("session-%Y%m%d-%H%M")
-    agent = make_agent(args.agent, command=args.agent_cmd, model=args.model, timeout=args.agent_timeout)
+    agent = make_agent(args.agent, command=args.agent_cmd, model=args.model, timeout=args.agent_timeout,
+                       custom=user_config.load().get("agents"))
     if isinstance(agent, CommandAgent) and not agent.available():
         raise SystemExit(f"agent '{agent.name}' not found on PATH ({agent.command}). Try `notetaker agents`.")
     render = args.render and _manim_available()
@@ -74,8 +216,14 @@ def cmd_run(args) -> int:
     if args.vault or args.obsidian == "cli":
         obsidian = ObsidianSink(args.vault, name, folder=args.folder, mode=args.obsidian, vault_name=args.vault_name)
     cfg = SessionConfig(name=name, root=Path(args.sessions), batch_utterances=args.batch, batch_seconds=args.batch_seconds,
-                        render=render, render_quality=args.quality)
+                        render=render, render_quality=args.quality, keep_on_source_error=not args.no_server)
     session = Session(cfg, agent, obsidian)
+    try:
+        source = _source(args, session)  # validates microphones before anything else starts
+    except SystemExit:
+        if not any(cfg.dir.iterdir()):
+            cfg.dir.rmdir()
+        raise
     print(f"[notetaker] session '{name}' · agent: {getattr(agent, 'name', agent)} · "
           f"notes: {obsidian.mode + ' → ' + (str(args.vault) if args.vault else args.vault_name or 'active vault') if obsidian else 'off'} · "
           f"manim: {'on' if render else 'off'}", file=sys.stderr)
@@ -93,7 +241,7 @@ def cmd_run(args) -> int:
 
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
-    session.run(_source(args))
+    session.run(source)
     print(f"[notetaker] done: {cfg.dir}", file=sys.stderr)
     if not args.no_server and args.stay:
         print("[notetaker] viewer still running; Ctrl-C to quit", file=sys.stderr)
@@ -187,6 +335,33 @@ def main(argv: list[str] | None = None) -> int:
 
     a = sub.add_parser("agents", help="list local agent CLIs found on PATH")
     a.set_defaults(fn=cmd_agents)
+
+    mc = sub.add_parser("mics", help="list microphones (input devices)")
+    mc.add_argument("--json", action="store_true")
+    mc.set_defaults(fn=cmd_mics)
+
+    rm = sub.add_parser("remote", help="phone remote: hub, network setup, device pairing")
+    rsub = rm.add_subparsers(dest="action")
+    rm.set_defaults(fn=cmd_remote, action="serve", port=None)
+    rs = rsub.add_parser("serve", help="run the hub (default)")
+    rs.add_argument("--port", type=int)
+    st = rsub.add_parser("setup", help="choose how devices reach the hub")
+    st.add_argument("network", choices=["tailscale", "custom"])
+    st.add_argument("--url", help="custom: HTTPS address devices use")
+    st.add_argument("--bind", help="custom: address to listen on (default 127.0.0.1, behind your proxy)")
+    st.add_argument("--allow", action="append", help="custom: CIDR allowed to connect directly (repeatable)")
+    st.add_argument("--identity-header", help="custom: header your proxy sets with the user identity")
+    st.add_argument("--allow-identity", action="append", help="only these identities may use the hub (repeatable)")
+    st.add_argument("--only-me", action="store_true", help="tailscale: only your own tailnet login may use it")
+    st.add_argument("--tls-cert")
+    st.add_argument("--tls-key")
+    pr = rsub.add_parser("pair", help="one-time link + QR to register a device")
+    pr.add_argument("--name", help="device name (otherwise the device names itself)")
+    pr.add_argument("--png", help="also save the QR code as a PNG here")
+    rsub.add_parser("devices", help="list registered devices")
+    rv = rsub.add_parser("revoke", help="remove a registered device")
+    rv.add_argument("device", help="device id or name")
+    rsub.add_parser("status", help="show the remote settings")
 
     m = sub.add_parser("menubar", help="macOS menu-bar app")
     m.set_defaults(fn=lambda _a: __import__("notetaker.menubar", fromlist=["main"]).main())
